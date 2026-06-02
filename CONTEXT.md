@@ -49,22 +49,42 @@ An independent oracle that, given a bare cell-set (no partition, no order), sear
 discovers its own partition — the external check on false positives. _Avoid_: validator,
 replay checker (those trust the generator's move stack).
 
+**Clean crossing support**:
+The realizable family the filler targets (ADR-0004): opener of $K$ contiguous tiles, then
+each later play is $K$ new tiles forming *one* word of length $\ge K{+}1$ via *one or more*
+**Overlaps** with earlier *perpendicular* words, with *no incidental adjacency* and *no
+collinear merge*. Every play forms exactly one word; the $m$ words and their ($\ge m{-}1$)
+crossings form a **Crossing graph** rooted at the opener. The widest family that still
+converts to a **Topology**. _Avoid_: "crossing support" unqualified ("clean" is load-bearing);
+"clean support" (ambiguous with the legality predicate).
+
 **Clean crossing-tree support**:
-The realizable subclass (ADR-0002): opener of $K$ contiguous tiles, then each later play is
-$K$ new tiles forming a $K{+}1$-letter word via a *single* **overlap** with one earlier,
-perpendicular word, with *no incidental adjacency*. Every turn forms exactly one word; the
-$m$ words and $m{-}1$ crossings form a **tree** rooted at the opener. The only family with a
-plausible CSW21 fill. _Avoid_: "clean support" (ambiguous with the legality predicate).
+The *acyclic* special case (ADR-0002): every later play has **exactly one** overlap and length
+exactly $K{+}1$, so the crossings form a **tree** ($m{-}1$ edges) rooted at the opener. The
+original target family; `Family::Tree`. The general clean crossing family is `Family::Crossing`.
+
+**Crossing graph**:
+The graph whose nodes are a support's plays and whose edges are its **Overlaps**. A tree for a
+clean crossing-tree support; a clean crossing support may add edges (cycles). Its *cyclomatic
+number* ($\text{edges} - (m{-}1)$) measures distance from a tree.
 
 **Overlap**:
-The one already-occupied cell a clean play reuses — the crossing point with the earlier
-perpendicular word. Reused, so it costs no new tile and lengthens the word by one. Distinct
-from a general *reused tile* (a clean play has exactly one; arbitrary plays may have several).
+An already-occupied cell a later play reuses — a *perpendicular* crossing point with an earlier
+word. Reused, so it costs no new tile and lengthens the word by one. A clean crossing-tree play
+has exactly one; a general clean crossing play may have several (but never two **in-line**
+adjacent — that would be a *collinear merge*, out of family). Distinct from a general *reused
+tile*.
+
+**Collinear merge** (excluded):
+A later play extending or absorbing an earlier *same-line* word — equivalently, a run of $\ge 2$
+in-line-adjacent reused cells in one word. Excluded from the clean crossing family: every reused
+cell must be an isolated perpendicular crossing. (Distinct from *incidental adjacency*, which is
+perpendicular brushing; both are excluded, for different reasons.)
 
 **Topology**:
-The geometry-only skeleton a dictionary filler solves over: per turn `{id, direction, row,
-col, length, overlap{index, cross{turn, index}}}`, letters unknown. Emitted by `topology.rs`
-from a clean crossing-tree support's play order. _Avoid_: game (a topology has no words yet).
+The geometry-only skeleton a dictionary filler solves over: per turn `{id, word{direction, row,
+col, length, overlaps[{index, cross{turn, index}}]}}`, letters unknown. Emitted by `topology.rs`
+from a clean crossing support's play order. _Avoid_: game (a topology has no words yet).
 
 **Realisation** (a.k.a. **Fill**):
 An assignment of an actual CSW21 word to every turn of a **Topology** such that
@@ -78,11 +98,12 @@ bag*, so the search spends the awkward letters (high tile-value: J/Q/X/Z/K…)
 *early*, keeping the remaining bag balanced and avoiding a stranded bad-letter
 remainder at the tail. The opposite of score-maximising, which strands them.
 
-**Good support** (deferred):
-A high-scoring support under a *deferred, tunable structural proxy* — order-independent
-features of the final cell-set (premium hits, total maximal-word-length). The order-dependent
-"reuse re-scoring" effect is out of scope for the proxy. Filterable by ad-hoc queries
-(longest word, max block size, premium counts).
+**Good support**:
+A support predicted to admit a high-scoring **Realisation**. Direction sharpened (ADR-0005):
+instead of one hand-tuned order-independent proxy, fit predictors of *realizability* and *score*
+from a wide feature set. The **reuse term** — once excluded from the proxy — is now a *primary*
+score lever (ADR-0004), not out of scope. The old proxy (`score::features`) survives only as a
+weak seed to be replaced.
 
 ## Relationships
 
@@ -90,11 +111,13 @@ features of the final cell-set (premium hits, total maximal-word-length). The or
 - Each **Play** after the **Opener** must satisfy *connection*; legality of a play depends
   *only* on the current occupancy, never on play history (reachability is memoryless).
 - The $D_4$ group (order 8) acts on **Supports**; the **Centre** is its only fixed point.
+- In a **Clean crossing support** the $m$ plays and their **Overlaps** form a **Crossing graph**
+  with $\ge m{-}1$ edges; the **Clean crossing-tree support** is the minimal-edge ($m{-}1$, acyclic) case.
 
 ## Flagged ambiguities
 
-- "good support" — resolved: a deferred, tunable *order-independent structural proxy*; not
-  a true score (letters are out of scope). Temporal "reuse re-scoring" excluded.
+- "good support" — re-resolved (ADR-0005): no longer a hand-tuned order-independent proxy but a
+  *predicted* realizability + score, fit from features. The reuse term is now in scope (ADR-0004).
 - **Realizability boundary (out of scope):** a *Reachable support* is only an upper bound on a
   dictionary-fillable one. Dense, high-premium supports are the *least* likely to admit a valid
   crossword filling. The count is of geometric supports, never "playable games."
