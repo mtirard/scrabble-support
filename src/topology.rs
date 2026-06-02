@@ -79,16 +79,31 @@ fn line_mask<'a>(p: &'a Params, new: &Bb) -> (&'a Bb, char) {
 
 fn span_of(p: &Params, new: &Bb, occ_before: &Bb) -> Span {
     let (line, direction) = line_mask(p, new);
-    // The overlap is the unique occupied in-line neighbour of the new cells.
+    // Reused cells are the occupied in-line neighbours of the new cells. In the
+    // crossing family every reused cell is an isolated perpendicular crossing
+    // (a contiguous run of reused cells would itself be a collinear word, which
+    // this family excludes), so each is adjacent to a new cell and caught here.
     let overlap = new.dilate().and(*occ_before).and(*line);
     debug_assert!(
-        occ_before.is_zero() || overlap.popcount() == 1,
-        "a clean play has exactly one overlap cell"
+        occ_before.is_zero() || overlap.popcount() >= 1,
+        "a non-opener play crosses at least one earlier word"
     );
     let span = new.or(overlap);
     let mut cells = span.cells(); // sorted by flat index = word order
     // `cells()` sorts by 16*r + c, which is word order for both orientations.
     cells.sort_by_key(|&(r, c)| STRIDE * r + c);
+    // The word is one contiguous in-line run: with isolated crossings the new
+    // cells and the cells they reuse interleave gaplessly. A gap would mean a
+    // collinear merge (an earlier same-line word inside the span), out of family.
+    debug_assert!(
+        {
+            let step = if direction == 'H' { 1 } else { STRIDE };
+            let lo = STRIDE * cells[0].0 + cells[0].1;
+            let hi = STRIDE * cells[cells.len() - 1].0 + cells[cells.len() - 1].1;
+            hi - lo == (cells.len() - 1) * step
+        },
+        "the word span is a contiguous in-line run"
+    );
     let origin = cells[0];
     Span {
         direction,
@@ -122,22 +137,29 @@ impl Topology {
             let overlaps = if occ.is_zero() {
                 Vec::new() // opener
             } else {
-                let cell = block.dilate().and(occ).and({
+                let reused = block.dilate().and(occ).and({
                     let (line, _) = line_mask(p, block);
                     *line
                 });
-                let ocell = cell.cells()[0];
-                // The earlier turn that laid `ocell` as a new cell.
-                let cross_turn = played
-                    .blocks
-                    .iter()
-                    .position(|b| b.get(ocell.0, ocell.1))
-                    .expect("overlap cell was laid by some earlier play");
-                vec![Overlap {
-                    index: index_in(span, ocell),
-                    cross_turn: cross_turn + 1,
-                    cross_index: index_in(&spans[cross_turn], ocell),
-                }]
+                let mut overlaps: Vec<Overlap> = reused
+                    .cells()
+                    .into_iter()
+                    .map(|ocell| {
+                        // The earlier turn that laid `ocell` as a new cell.
+                        let cross_turn = played
+                            .blocks
+                            .iter()
+                            .position(|b| b.get(ocell.0, ocell.1))
+                            .expect("overlap cell was laid by some earlier play");
+                        Overlap {
+                            index: index_in(span, ocell),
+                            cross_turn: cross_turn + 1,
+                            cross_index: index_in(&spans[cross_turn], ocell),
+                        }
+                    })
+                    .collect();
+                overlaps.sort_by_key(|o| o.index);
+                overlaps
             };
             turns.push(Turn {
                 id: i + 1,

@@ -2,7 +2,7 @@
 //! Scrabble scoring. Scores are cross-checked against the known per-turn values
 //! of the reference game `scrabble/v2-topology/4L4OidxbYl09QWsaGaY3.json`.
 
-use scrabble_support::fill::{filter_candidates, turn_score};
+use scrabble_support::fill::{filter_candidates, turn_score, word_score};
 use scrabble_support::premium::Premiums;
 use scrabble_support::topology::{Overlap, Turn, Word};
 use scrabble_support::words::{fits_in_bag, WordList};
@@ -44,6 +44,28 @@ fn scores_match_the_reference_game() {
     // wait: base = 3+1+4+6+1+1+4 (new) + 1 (reused E) = 21; ×3×3 + 50 = 239.
     let cowberry = crossing('H', 14, 0, 8, 5);
     assert_eq!(turn_score(&prem, &cowberry, "COWBERRY", &[]), 239);
+}
+
+#[test]
+fn word_score_treats_every_overlap_as_reused() {
+    let prem = Premiums::standard();
+    // COWBERRY on the bottom row, cols 0..=7, but with BOTH triple-word ends
+    // (14,0) and (14,7) REUSED — they are crossings into earlier perpendicular
+    // words. A reused tile scores face value and contributes NO word multiplier,
+    // so unlike the all-new COWBERRY (×9 → 239) the word mult collapses to 1.
+    // C reused(3) + O(1) + W(4) + B on DL (3×2=6) + E(1) + R(1) + R(1) + Y reused(4)
+    // = 21, ×1 = 21. (word_score excludes the +50 bingo.)
+    let w = Word {
+        direction: 'H',
+        row: 14,
+        col: 0,
+        length: 8,
+        overlaps: vec![
+            Overlap { index: 1, cross_turn: 1, cross_index: 1 },
+            Overlap { index: 8, cross_turn: 2, cross_index: 1 },
+        ],
+    };
+    assert_eq!(word_score(&prem, &w, "COWBERRY", &[]), 21);
 }
 
 #[test]
