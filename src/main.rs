@@ -142,6 +142,30 @@ fn run_sampler(p: &Params, n_samples: usize, seed: u64, max_attempts: u64) {
         .collect();
     scored.sort_by(|a, b| b.0.weighted().partial_cmp(&a.0.weighted()).unwrap());
 
+    // Full-sample feature spread: is the generator covering a wide range, or
+    // clustering on one kind of shape?
+    if scored.len() >= 10 {
+        let summary = |label: &str, vals: &[f64]| {
+            let mut v = vals.to_vec();
+            v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            let mean = v.iter().sum::<f64>() / v.len() as f64;
+            println!(
+                "  {:11} min={:6.1}  median={:6.1}  mean={:6.1}  max={:6.1}",
+                label,
+                v[0],
+                v[v.len() / 2],
+                mean,
+                v[v.len() - 1]
+            );
+        };
+        println!("\nfeature spread over {} supports:", scored.len());
+        summary("score", &scored.iter().map(|(f, _)| f.weighted()).collect::<Vec<_>>());
+        summary("TW hits", &scored.iter().map(|(f, _)| f.tw as f64).collect::<Vec<_>>());
+        summary("DW hits", &scored.iter().map(|(f, _)| f.dw as f64).collect::<Vec<_>>());
+        summary("longest", &scored.iter().map(|(f, _)| f.longest_word as f64).collect::<Vec<_>>());
+        summary("len_sum", &scored.iter().map(|(f, _)| f.word_len_sum as f64).collect::<Vec<_>>());
+    }
+
     for (rank, (f, s)) in scored.iter().take(5).enumerate() {
         println!(
             "\n#{} score={:.1}  TW={} DW={} TL={} DL={}  words={} len_sum={} longest={}",
