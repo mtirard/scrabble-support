@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use crate::bitboard::Bb;
 use crate::canon::canonical;
-use crate::movegen::{generate_moves, generate_openers};
+use crate::movegen::{generate_clean_moves, generate_moves, generate_openers};
 use crate::params::Params;
 
 /// Tiny deterministic PRNG (xorshift64) — reproducible from a seed, no deps.
@@ -87,6 +87,7 @@ fn descend(
     budget: &mut u64,
     deepest: &mut usize,
     bias: Bias,
+    clean: bool,
     path: &mut Vec<Bb>,
 ) -> bool {
     if depth > *deepest {
@@ -100,12 +101,16 @@ fn descend(
     }
     *budget -= 1;
 
-    let mut moves = generate_moves(p, board);
+    let mut moves = if clean {
+        generate_clean_moves(p, board)
+    } else {
+        generate_moves(p, board)
+    };
     order_moves(&mut moves, board, bias, rng);
     for new in moves {
         let child = board.or(new);
         path.push(new);
-        if descend(p, &child, depth + 1, rng, budget, deepest, bias, path) {
+        if descend(p, &child, depth + 1, rng, budget, deepest, bias, clean, path) {
             return true;
         }
         path.pop();
@@ -120,6 +125,7 @@ pub fn sample(
     seed: u64,
     max_attempts: u64,
     bias: Bias,
+    clean: bool,
 ) -> SampleReport {
     let mut rng = Rng::new(seed);
     let openers = generate_openers(p);
@@ -134,7 +140,7 @@ pub fn sample(
         // Budget per attempt grows generously with m; restart on exhaustion.
         let mut budget = 200_000u64;
         let mut path = vec![opener];
-        if descend(p, &opener, 1, &mut rng, &mut budget, &mut deepest, bias, &mut path) {
+        if descend(p, &opener, 1, &mut rng, &mut budget, &mut deepest, bias, clean, &mut path) {
             let support = path.iter().fold(Bb::ZERO, |acc, b| acc.or(*b));
             found
                 .entry(canonical(p, &support))

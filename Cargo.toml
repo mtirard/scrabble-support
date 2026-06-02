@@ -11,6 +11,9 @@ path = "src/main.rs"
 name = "scrabble_support"
 path = "src/lib.rs"
 
+[dependencies]
+clingo = "0.8"
+
 [profile.release]
 opt-level = 3
 lto = true

@@ -49,6 +49,35 @@ An independent oracle that, given a bare cell-set (no partition, no order), sear
 discovers its own partition — the external check on false positives. _Avoid_: validator,
 replay checker (those trust the generator's move stack).
 
+**Clean crossing-tree support**:
+The realizable subclass (ADR-0002): opener of $K$ contiguous tiles, then each later play is
+$K$ new tiles forming a $K{+}1$-letter word via a *single* **overlap** with one earlier,
+perpendicular word, with *no incidental adjacency*. Every turn forms exactly one word; the
+$m$ words and $m{-}1$ crossings form a **tree** rooted at the opener. The only family with a
+plausible CSW21 fill. _Avoid_: "clean support" (ambiguous with the legality predicate).
+
+**Overlap**:
+The one already-occupied cell a clean play reuses — the crossing point with the earlier
+perpendicular word. Reused, so it costs no new tile and lengthens the word by one. Distinct
+from a general *reused tile* (a clean play has exactly one; arbitrary plays may have several).
+
+**Topology**:
+The geometry-only skeleton a dictionary filler solves over: per turn `{id, direction, row,
+col, length, overlap{index, cross{turn, index}}}`, letters unknown. Emitted by `topology.rs`
+from a clean crossing-tree support's play order. _Avoid_: game (a topology has no words yet).
+
+**Realisation** (a.k.a. **Fill**):
+An assignment of an actual CSW21 word to every turn of a **Topology** such that
+crossing letters agree and the new tiles fit the tile bag (with ≤2 blanks),
+carrying a real Scrabble score. Produced by `solve::realise_greedy` (ADR-0003).
+_Avoid_: "solution" (ambiguous with the geometric enumeration).
+
+**Hardest-first** (the bag-balance heuristic):
+Realisation strategy (ADR-0003): the 98 new tiles must nearly *anagram the whole
+bag*, so the search spends the awkward letters (high tile-value: J/Q/X/Z/K…)
+*early*, keeping the remaining bag balanced and avoiding a stranded bad-letter
+remainder at the tail. The opposite of score-maximising, which strands them.
+
 **Good support** (deferred):
 A high-scoring support under a *deferred, tunable structural proxy* — order-independent
 features of the final cell-set (premium hits, total maximal-word-length). The order-dependent

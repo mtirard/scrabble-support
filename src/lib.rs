@@ -5,6 +5,7 @@
 pub mod bitboard;
 pub mod canon;
 pub mod engine_a;
+pub mod fill;
 pub mod legality;
 pub mod movegen;
 pub mod params;
@@ -12,7 +13,10 @@ pub mod premium;
 pub mod render;
 pub mod sample;
 pub mod score;
+pub mod solve;
+pub mod topology;
 pub mod witness;
+pub mod words;
 
 pub use bitboard::Bb;
 pub use params::Params;

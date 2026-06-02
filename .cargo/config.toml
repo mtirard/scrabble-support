@@ -1,0 +1,5 @@
+# clingo-sys (dynamic linking) needs a link-search path to libclingo. On this
+# machine that is Homebrew's clingo (5.8). `force = false` so a real environment
+# variable still overrides it on a differently-laid-out machine.
+[env]
+CLINGO_LIBRARY_PATH = { value = "/opt/homebrew/lib", force = false }

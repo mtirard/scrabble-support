@@ -1,0 +1,704 @@
+//! Realise a clean crossing-tree topology into CSW21 words via an Answer-Set-
+//! Programming (Clingo) fill. See ADR-0002.
+//!
+//! Two entry points share one ASP encoding:
+//!   - [`solve`] grounds the whole topology at once (correct, but a 14-turn solve
+//!     over full CSW21 pools does not ground in reasonable time — see the V2
+//!     finding in ADR-0002);
+//!   - [`realise`] is the practical path: turns in tree order, solved a small
+//!     batch at a time, committing each batch and prefiltering later batches by
+//!     committed parents' pinned letters, with bounded cross-batch backtracking.
+//!
+//! Encoding (per solve, fresh `Control`):
+//!   - one word per turn: `1 { play(T,C) : cand(T,C) } 1 :- turn(T).`
+//!   - crossing agreement, projected through the *chosen* play so it grounds over
+//!     edges×26×26 rather than V2's candidate×candidate cross-product:
+//!       `crosschar(T,P,L) :- play(T,C), char(T,C,P,L).`
+//!       `:- cross(T1,P1,T2,P2), crosschar(T1,P1,L1), crosschar(T2,P2,L2), L1!=L2.`
+//!   - tile bag with a ≤`budget` blank budget the solver spends per letter:
+//!       `{ blanktok(I,L) : letter(L) } 1 :- blankid(I).`
+//!       `:- letter(L), bag(L,B), blanks_on(L,BC), #sum{...} > B + BC.`
+//!   - `#maximize{ S,T : play(T,C), score(T,C,S) }.` (blank-free score)
+//!
+//! Blanks affect *feasibility* in the solver; their *score* penalty is applied
+//! in a post-step: per-letter overflow over the (remaining) bag is bounded to the
+//! blank budget by the solver, and those forced blanks are placed on the lowest-
+//! loss tiles, then the true score is recomputed with `fill::turn_score`.
+
+use std::collections::HashMap;
+
+use clingo::{control, Part, ShowType, SolveMode};
+
+use crate::fill::{filter_candidates, turn_cells, turn_score};
+use crate::premium::Premiums;
+use crate::topology::{Topology, Turn};
+use crate::words::{li, BAG, BLANKS, VALUES};
+
+/// One realisation: the chosen word per turn (in turn order), the 0-based blank
+/// positions per turn, and the true total score (blanked tiles scored 0).
+#[derive(Clone, Debug)]
+pub struct Fill {
+    pub words: Vec<String>,
+    pub blanks: Vec<Vec<usize>>,
+    pub score: u32,
+}
+
+/// A crossing edge `(turn1, pos1, turn2, pos2)` in ASP terms (ids and 1-based
+/// positions). Both turns' words must agree at their respective positions.
+type Edge = (usize, usize, usize, usize);
+
+/// Lowercase ASP letter constant for a letter index 0..26.
+fn lc(i: usize) -> char {
+    (b'a' + i as u8) as char
+}
+
+/// New-tile letter counts of `word` on `turn`: the full word counts minus the
+/// one reused overlap letter (the opener has no overlap, so full counts).
+fn contrib_counts(turn: &Turn, word: &str) -> [u8; 26] {
+    let mut c = [0u8; 26];
+    for b in word.bytes() {
+        c[li(b)] += 1;
+    }
+    if let Some(o) = turn.overlap {
+        c[li(word.as_bytes()[o.index - 1])] -= 1;
+    }
+    c
+}
+
+/// Per-turn-id set of 1-based positions that appear in some `edge`.
+fn crossing_positions(edges: &[Edge]) -> HashMap<usize, Vec<usize>> {
+    let mut pos: HashMap<usize, Vec<usize>> = HashMap::new();
+    for &(t1, p1, t2, p2) in edges {
+        pos.entry(t1).or_default().push(p1);
+        pos.entry(t2).or_default().push(p2);
+    }
+    for v in pos.values_mut() {
+        v.sort_unstable();
+        v.dedup();
+    }
+    pos
+}
+
+/// Build the ASP program for solving `turns` (a subset; real ids) against their
+/// aligned `pools`, under remaining bag `caps`, a `budget` of blanks, the
+/// crossing `edges` among the subset, and `excl` forbidden assignments (each a
+/// full `(turn_id, candidate)` tuple to rule out — used by backtracking).
+fn build_program(
+    turns: &[&Turn],
+    pools: &[Vec<String>],
+    prem: &Premiums,
+    caps: &[u32; 26],
+    budget: u32,
+    edges: &[Edge],
+    excl: &[Vec<(usize, usize)>],
+    maximize: bool,
+) -> String {
+    let crosspos = crossing_positions(edges);
+    let mut s = String::new();
+
+    for i in 0..26 {
+        s.push_str(&format!("bag({},{}).\n", lc(i), caps[i]));
+    }
+    if budget > 0 {
+        s.push_str(&format!("blankid(1..{budget}).\n"));
+    }
+
+    for (turn, pool) in turns.iter().zip(pools) {
+        let id = turn.id;
+        s.push_str(&format!("turn({id}).\n"));
+        let empty = Vec::new();
+        let cp = crosspos.get(&id).unwrap_or(&empty);
+        for (c, word) in pool.iter().enumerate() {
+            debug_assert_eq!(word.len(), turn.length, "pool word wrong length");
+            s.push_str(&format!("cand({id},{c}).\n"));
+            let sc = turn_score(prem, turn, word, &[]);
+            s.push_str(&format!("score({id},{c},{sc}).\n"));
+            let cc = contrib_counts(turn, word);
+            for i in 0..26 {
+                if cc[i] > 0 {
+                    s.push_str(&format!("contrib({id},{c},{},{}).\n", lc(i), cc[i]));
+                }
+            }
+            for &p in cp {
+                let l = li(word.as_bytes()[p - 1]);
+                s.push_str(&format!("char({id},{c},{p},{}).\n", lc(l)));
+            }
+        }
+    }
+
+    for &(t1, p1, t2, p2) in edges {
+        s.push_str(&format!("cross({t1},{p1},{t2},{p2}).\n"));
+    }
+
+    for assignment in excl {
+        let body: Vec<String> = assignment
+            .iter()
+            .map(|&(t, c)| format!("play({t},{c})"))
+            .collect();
+        s.push_str(&format!(":- {}.\n", body.join(", ")));
+    }
+
+    s.push_str(
+        "\
+letter(L) :- bag(L,_).
+1 { play(T,C) : cand(T,C) } 1 :- turn(T).
+crosschar(T,P,L) :- play(T,C), char(T,C,P,L).
+:- cross(T1,P1,T2,P2), crosschar(T1,P1,L1), crosschar(T2,P2,L2), L1 != L2.
+{ blanktok(I,L) : letter(L) } 1 :- blankid(I).
+blanks_on(L,BC) :- letter(L), BC = #count{ I : blanktok(I,L) }.
+:- letter(L), bag(L,B), blanks_on(L,BC), #sum{ Cnt,T : play(T,C), contrib(T,C,L,Cnt) } > B + BC.
+#show play/2.
+",
+    );
+    // #maximize is correct but its branch-and-bound is super-linear in the pool
+    // size; the incremental path runs in feasibility mode and steers quality via
+    // the candidate ordering instead (see ADR-0002).
+    if maximize {
+        s.push_str("#maximize{ S,T : play(T,C), score(T,C,S) }.\n");
+    }
+    s
+}
+
+/// Read the `play(T,C)` atoms of a model into a `turn_id -> candidate` map.
+fn read_choice(model: &clingo::Model) -> HashMap<usize, usize> {
+    let mut choice = HashMap::new();
+    for atom in model.symbols(ShowType::SHOWN).expect("symbols") {
+        if atom.name().ok() != Some("play") {
+            continue;
+        }
+        let args = atom.arguments().expect("play args");
+        let t = args[0].number().expect("turn") as usize;
+        let c = args[1].number().expect("cand") as usize;
+        choice.insert(t, c);
+    }
+    choice
+}
+
+/// Run Clingo on `program`, returning a model's `play(T,C)` choices as a map
+/// `turn_id -> candidate_index`, or `None` if unsatisfiable. With `optimal`, the
+/// program carries a `#maximize` and we enumerate improving models, keeping the
+/// last (optimal) one; otherwise we take the first feasible model and stop.
+fn solve_choices(program: &str, optimal: bool) -> Option<HashMap<usize, usize>> {
+    let mut ctl = control(vec![]).expect("clingo control");
+    ctl.add("base", &[], program).expect("add program");
+    let part = Part::new("base", vec![]).expect("part");
+    ctl.ground(&[part]).expect("ground");
+    let mut handle = ctl.solve(SolveMode::YIELD, &[]).expect("solve");
+
+    let mut best: Option<HashMap<usize, usize>> = None;
+    loop {
+        handle.resume().expect("resume");
+        match handle.model() {
+            Ok(Some(model)) => {
+                best = Some(read_choice(model));
+                if !optimal {
+                    break; // first feasible model suffices
+                }
+            }
+            Ok(None) => break,
+            Err(e) => panic!("clingo model error: {e}"),
+        }
+    }
+    let _ctl = handle.close().expect("close");
+    best
+}
+
+/// Word-multiplier of a turn from premium squares its *new* tiles hit (the
+/// reused overlap tile contributes none). Blanks never change this — a blank on
+/// a word-premium square still multiplies; it merely scores 0 itself.
+fn word_mult(prem: &Premiums, turn: &Turn) -> u32 {
+    let overlap = turn.overlap.map(|o| o.index - 1);
+    let mut m = 1u32;
+    for (i, &(r, c)) in turn_cells(turn).iter().enumerate() {
+        if Some(i) == overlap {
+            continue;
+        }
+        if prem.tw.get(r, c) {
+            m *= 3;
+        } else if prem.dw.get(r, c) {
+            m *= 2;
+        }
+    }
+    m
+}
+
+fn letter_mult(prem: &Premiums, r: usize, c: usize) -> u32 {
+    if prem.tl.get(r, c) {
+        3
+    } else if prem.dl.get(r, c) {
+        2
+    } else {
+        1
+    }
+}
+
+/// Place the forced blanks for `turns`/`words` against remaining bag `caps`: for
+/// each letter whose new-tile demand exceeds its cap, blank the cheapest
+/// (lowest score-loss) occurrences. The caller (solver) has already guaranteed
+/// total overflow ≤ remaining budget. Returns 0-based blank positions per turn.
+fn place_blanks(
+    turns: &[&Turn],
+    prem: &Premiums,
+    words: &[String],
+    caps: &[u32; 26],
+) -> Vec<Vec<usize>> {
+    let mut by_letter: Vec<Vec<(usize, usize, u32)>> = vec![Vec::new(); 26];
+    let mut demand = [0u32; 26];
+    for (t, turn) in turns.iter().enumerate() {
+        let overlap = turn.overlap.map(|o| o.index - 1);
+        let wmult = word_mult(prem, turn);
+        let bytes = words[t].as_bytes();
+        for (i, &(r, c)) in turn_cells(turn).iter().enumerate() {
+            if Some(i) == overlap {
+                continue; // reused tile: not drawn from the bag
+            }
+            let l = li(bytes[i]);
+            demand[l] += 1;
+            let loss = VALUES[l] * letter_mult(prem, r, c) * wmult;
+            by_letter[l].push((t, i, loss));
+        }
+    }
+
+    let mut blanks: Vec<Vec<usize>> = vec![Vec::new(); turns.len()];
+    for l in 0..26 {
+        let overflow = demand[l].saturating_sub(caps[l]) as usize;
+        if overflow == 0 {
+            continue;
+        }
+        by_letter[l].sort_by_key(|&(_, _, loss)| loss);
+        for &(t, i, _) in by_letter[l].iter().take(overflow) {
+            blanks[t].push(i);
+        }
+    }
+    for b in &mut blanks {
+        b.sort_unstable();
+    }
+    blanks
+}
+
+/// New-tile letter demand of `turns`/`words` (excludes reused overlap tiles).
+fn demand_of(turns: &[&Turn], words: &[String]) -> [u32; 26] {
+    let mut d = [0u32; 26];
+    for (turn, word) in turns.iter().zip(words) {
+        let cc = contrib_counts(turn, word);
+        for i in 0..26 {
+            d[i] += cc[i] as u32;
+        }
+    }
+    d
+}
+
+/// All crossing edges of a topology (one per non-opener turn).
+fn all_edges(topo: &Topology) -> Vec<Edge> {
+    topo.turns
+        .iter()
+        .filter_map(|t| t.overlap.map(|o| (t.id, o.index, o.cross_turn, o.cross_index)))
+        .collect()
+}
+
+/// Build the whole-topology ASP program (single-shot). Mostly useful for small
+/// instances and tests; see [`realise`] for the practical incremental path.
+pub fn program_for(topo: &Topology, prem: &Premiums, pools: &[Vec<String>]) -> String {
+    let turns: Vec<&Turn> = topo.turns.iter().collect();
+    build_program(&turns, pools, prem, &bag_caps(), BLANKS, &all_edges(topo), &[], true)
+}
+
+/// `BAG` as a `u32` capacity array.
+fn bag_caps() -> [u32; 26] {
+    let mut c = [0u32; 26];
+    for i in 0..26 {
+        c[i] = BAG[i] as u32;
+    }
+    c
+}
+
+/// Assemble a [`Fill`] from chosen words/blanks (in turn order) by scoring each
+/// turn with its blanked positions.
+fn assemble(topo: &Topology, prem: &Premiums, words: Vec<String>, blanks: Vec<Vec<usize>>) -> Fill {
+    let score = topo
+        .turns
+        .iter()
+        .enumerate()
+        .map(|(t, turn)| turn_score(prem, turn, &words[t], &blanks[t]))
+        .sum();
+    Fill { words, blanks, score }
+}
+
+/// Solve the whole topology in one shot against per-turn candidate `pools`.
+/// Returns the score-maximising valid fill, or `None` if unsatisfiable.
+pub fn solve(topo: &Topology, prem: &Premiums, pools: &[Vec<String>]) -> Option<Fill> {
+    let turns: Vec<&Turn> = topo.turns.iter().collect();
+    let program = build_program(&turns, pools, prem, &bag_caps(), BLANKS, &all_edges(topo), &[], true);
+    let choice = solve_choices(&program, true)?;
+
+    let words: Vec<String> = topo
+        .turns
+        .iter()
+        .map(|t| pools[t.id - 1][choice[&t.id]].clone())
+        .collect();
+    let blanks = place_blanks(&turns, prem, &words, &bag_caps());
+    Some(assemble(topo, prem, words, blanks))
+}
+
+/// A committed batch on the backtracking stack.
+struct Frame {
+    batch: usize,
+    choice: HashMap<usize, usize>,
+    remcap_before: [u32; 26],
+    budget_before: u32,
+}
+
+/// Cap `pool` to its `cap` highest-scoring words on `turn` (0 = no cap). Clingo's
+/// `#maximize` is super-linear in the candidate count (grounding/feasibility are
+/// not), so we hand the optimiser only the best words — exactly the ones it would
+/// pick. Returns whether any candidates were dropped (for honest logging).
+fn cap_pool(turn: &Turn, prem: &Premiums, pool: &mut Vec<String>, cap: usize) -> bool {
+    if cap == 0 || pool.len() <= cap {
+        return false;
+    }
+    pool.sort_by_key(|w| std::cmp::Reverse(turn_score(prem, turn, w, &[])));
+    pool.truncate(cap);
+    true
+}
+
+/// Realise a topology incrementally: turns in tree order, solved `batch_size` at
+/// a time, committing each batch and prefiltering later batches by committed
+/// parents. Each turn's pool is pin-filtered then capped to its `pool_cap`
+/// highest-scoring words (0 = no cap; keeps Clingo's `#maximize` tractable). On a
+/// batch UNSAT, backtrack to the previous batch for its next-best model (up to
+/// `max_retries` total re-solves). Returns the realised fill or `None` if no
+/// valid fill is found within the retry budget.
+pub fn realise(
+    topo: &Topology,
+    prem: &Premiums,
+    pools: &[Vec<String>],
+    batch_size: usize,
+    pool_cap: usize,
+    max_retries: usize,
+    optimize: bool,
+) -> Option<Fill> {
+    let n = topo.turns.len();
+    let batch_size = batch_size.max(1);
+    // Contiguous index ranges in tree order; a turn's parent (cross_turn < id) is
+    // therefore always in an earlier or the same batch.
+    let batches: Vec<(usize, usize)> = (0..n)
+        .step_by(batch_size)
+        .map(|s| (s, (s + batch_size).min(n)))
+        .collect();
+
+    let mut excls: Vec<Vec<Vec<(usize, usize)>>> = vec![Vec::new(); batches.len()];
+    // Per-turn committed word/blanks (indexed by turn idx).
+    let mut words: Vec<String> = vec![String::new(); n];
+    let mut blanks: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut stack: Vec<Frame> = Vec::new();
+
+    let mut remcap = bag_caps();
+    let mut budget = BLANKS;
+    let mut bi = 0usize;
+    let mut retries = 0usize;
+
+    loop {
+        if bi == batches.len() {
+            return Some(assemble(topo, prem, words, blanks));
+        }
+        let (start, end) = batches[bi];
+        let turns: Vec<&Turn> = (start..end).map(|i| &topo.turns[i]).collect();
+
+        // Prefilter each batch turn by its committed parent (if any) and collect
+        // within-batch crossing edges.
+        let mut pools_b: Vec<Vec<String>> = Vec::with_capacity(turns.len());
+        let mut edges: Vec<Edge> = Vec::new();
+        for turn in &turns {
+            let raw = &pools[turn.id - 1];
+            let mut pool = match turn.overlap {
+                Some(o) if o.cross_turn - 1 < start => {
+                    // Parent committed: pin our overlap letter to the parent's.
+                    let parent_word = &words[o.cross_turn - 1];
+                    let pin = parent_word.as_bytes()[o.cross_index - 1];
+                    filter_candidates(raw, &[(o.index - 1, pin)])
+                        .iter()
+                        .map(|w| w.to_string())
+                        .collect()
+                }
+                Some(o) => {
+                    // Parent in this same batch: an in-solve crossing constraint.
+                    edges.push((turn.id, o.index, o.cross_turn, o.cross_index));
+                    raw.clone()
+                }
+                None => raw.clone(),
+            };
+            let n_before = pool.len();
+            if cap_pool(turn, prem, &mut pool, pool_cap) && std::env::var("REALISE_TRACE").is_ok() {
+                eprintln!("  turn {} pool capped {} -> {}", turn.id, n_before, pool.len());
+            }
+            pools_b.push(pool);
+        }
+
+        let program =
+            build_program(&turns, &pools_b, prem, &remcap, budget, &edges, &excls[bi], optimize);
+        let t0 = std::time::Instant::now();
+        let result = solve_choices(&program, optimize);
+        if std::env::var("REALISE_TRACE").is_ok() {
+            let psz: usize = pools_b.iter().map(Vec::len).sum();
+            eprintln!(
+                "batch {bi} ids {:?} pool {} excl {} budget {} retries {} -> {} ({:.2?})",
+                turns.iter().map(|t| t.id).collect::<Vec<_>>(),
+                psz,
+                excls[bi].len(),
+                budget,
+                retries,
+                if result.is_some() { "SAT" } else { "UNSAT" },
+                t0.elapsed()
+            );
+        }
+        match result {
+            Some(choice) => {
+                let batch_words: Vec<String> = turns
+                    .iter()
+                    .map(|t| pools_b[t.id - start - 1][choice[&t.id]].clone())
+                    .collect();
+                let batch_blanks = place_blanks(&turns, prem, &batch_words, &remcap);
+
+                // Fold this batch's real-tile usage into the remaining caps and
+                // its blanks into the remaining budget.
+                let demand = demand_of(&turns, &batch_words);
+                let n_blanks: u32 = batch_blanks.iter().map(|b| b.len() as u32).sum();
+                let mut blanks_on = [0u32; 26];
+                for (t, bs) in batch_blanks.iter().enumerate() {
+                    for &p in bs {
+                        blanks_on[li(batch_words[t].as_bytes()[p])] += 1;
+                    }
+                }
+
+                let frame = Frame {
+                    batch: bi,
+                    choice,
+                    remcap_before: remcap,
+                    budget_before: budget,
+                };
+                for l in 0..26 {
+                    remcap[l] = remcap[l].saturating_sub(demand[l] - blanks_on[l]);
+                }
+                budget -= n_blanks;
+
+                for (t, turn) in turns.iter().enumerate() {
+                    words[turn.id - 1] = batch_words[t].clone();
+                    blanks[turn.id - 1] = batch_blanks[t].clone();
+                }
+                stack.push(frame);
+                bi += 1;
+            }
+            None => {
+                // UNSAT at batch `bi`: backtrack to the previous committed batch,
+                // forbid its current assignment, and re-solve it. Exclusions for
+                // the failed level and above are stale once a parent changes.
+                if stack.is_empty() || retries >= max_retries {
+                    return None;
+                }
+                retries += 1;
+                let frame = stack.pop().unwrap();
+                for e in excls.iter_mut().skip(frame.batch + 1) {
+                    e.clear();
+                }
+                let assignment: Vec<(usize, usize)> =
+                    frame.choice.iter().map(|(&t, &c)| (t, c)).collect();
+                excls[frame.batch].push(assignment);
+                remcap = frame.remcap_before;
+                budget = frame.budget_before;
+                bi = frame.batch;
+            }
+        }
+    }
+}
+
+/// New-tile letter demand of one word on `turn` (excludes the reused overlap).
+fn demand1(turn: &Turn, word: &str) -> [u32; 26] {
+    let c = contrib_counts(turn, word);
+    let mut d = [0u32; 26];
+    for i in 0..26 {
+        d[i] = c[i] as u32;
+    }
+    d
+}
+
+/// How many blanks a word forces against remaining `caps`: the per-letter bag
+/// overflow it cannot cover with real tiles.
+fn overflow_of(demand: &[u32; 26], caps: &[u32; 26]) -> u32 {
+    (0..26).map(|l| demand[l].saturating_sub(caps[l])).sum()
+}
+
+/// "Hardness" of a word = sum of its new tiles' point values. Tile value is a
+/// good proxy for how hard a letter is to place later (J/Q/X/Z/K are both
+/// high-value and scarce in the dictionary), so preferring high-hardness words
+/// *spends the awkward letters early* — the heuristic a human uses to keep the
+/// remaining bag balanced and avoid stranding bad letters at the unforgiving
+/// tail of a near-exact tile cover. See ADR-0002.
+fn hardness(turn: &Turn, word: &str) -> u32 {
+    let d = demand1(turn, word);
+    (0..26).map(|l| d[l] * VALUES[l]).sum()
+}
+
+/// A committed turn on the greedy DFS stack.
+struct GFrame {
+    t: usize,
+    pinned: Vec<String>,
+    /// Bag-feasible candidate indices (into `pinned`), ordered hardest-first.
+    ordered: Vec<usize>,
+    cursor: usize,
+    remcap_before: [u32; 26],
+    budget_before: u32,
+}
+
+/// Pin a turn's pool by its already-committed parent (the opener keeps the full
+/// pool), returning owned candidate words.
+fn pin_pool(turn: &Turn, words: &[String], pools: &[Vec<String>]) -> Vec<String> {
+    let raw = &pools[turn.id - 1];
+    match turn.overlap {
+        Some(o) => {
+            let pin = words[o.cross_turn - 1].as_bytes()[o.cross_index - 1];
+            filter_candidates(raw, &[(o.index - 1, pin)])
+                .iter()
+                .map(|w| w.to_string())
+                .collect()
+        }
+        None => raw.clone(),
+    }
+}
+
+/// Bag-feasible candidate indices of `pinned`, ordered hardest-first (then by
+/// score, as a quality tie-break among equally-balancing words).
+fn feasible_ordered(
+    turn: &Turn,
+    prem: &Premiums,
+    pinned: &[String],
+    remcap: &[u32; 26],
+    budget: u32,
+) -> Vec<usize> {
+    let mut idx: Vec<usize> = (0..pinned.len())
+        .filter(|&i| overflow_of(&demand1(turn, &pinned[i]), remcap) <= budget)
+        .collect();
+    idx.sort_by_key(|&i| {
+        let w = &pinned[i];
+        (
+            std::cmp::Reverse(hardness(turn, w)),
+            std::cmp::Reverse(turn_score(prem, turn, w, &[])),
+        )
+    });
+    idx
+}
+
+/// Commit `word` on `turn`: compute its blanks against `remcap`, and return the
+/// blanks plus the updated `(remcap, budget)`.
+fn commit_word(
+    turn: &Turn,
+    prem: &Premiums,
+    word: &str,
+    remcap: &[u32; 26],
+    budget: u32,
+) -> (Vec<usize>, [u32; 26], u32) {
+    let blanks = place_blanks(&[turn], prem, &[word.to_string()], remcap)
+        .pop()
+        .unwrap();
+    let demand = demand1(turn, word);
+    let mut blanks_on = [0u32; 26];
+    for &p in &blanks {
+        blanks_on[li(word.as_bytes()[p])] += 1;
+    }
+    let mut nrem = *remcap;
+    for l in 0..26 {
+        nrem[l] = nrem[l].saturating_sub(demand[l] - blanks_on[l]);
+    }
+    let nbudget = budget - blanks.len() as u32;
+    (blanks, nrem, nbudget)
+}
+
+/// Realise a topology with a bag-tracking greedy DFS: turns in tree order, each
+/// pinned by its committed parent; at every turn try bag-feasible words
+/// *hardest-first* (spending awkward letters early to keep the remaining bag
+/// balanced), backtracking to the next-best on a dead end. `max_steps` bounds
+/// the total commits+backtracks. Returns the realised fill or `None` if no valid
+/// fill is reached within the step budget.
+///
+/// Unlike [`realise`] this does the per-turn choice in Rust (no Clingo): for a
+/// single pinned turn the only constraints are the pin and the global bag, both
+/// trivially checkable, and Clingo's `#maximize` neither scales nor expresses the
+/// balance heuristic. Clingo remains the joint within-batch solver in [`realise`].
+pub fn realise_greedy(
+    topo: &Topology,
+    prem: &Premiums,
+    pools: &[Vec<String>],
+    max_steps: usize,
+) -> Option<Fill> {
+    let n = topo.turns.len();
+    let mut words: Vec<String> = vec![String::new(); n];
+    let mut blanks: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut frames: Vec<GFrame> = Vec::with_capacity(n);
+    let mut remcap = bag_caps();
+    let mut budget = BLANKS;
+    let mut steps = 0usize;
+    let trace = std::env::var("REALISE_TRACE").is_ok();
+
+    loop {
+        if frames.len() == n {
+            return Some(assemble(topo, prem, words, blanks));
+        }
+        steps += 1;
+        if steps > max_steps {
+            return None;
+        }
+
+        let t = frames.len();
+        let turn = &topo.turns[t];
+        let pinned = pin_pool(turn, &words, pools);
+        let ordered = feasible_ordered(turn, prem, &pinned, &remcap, budget);
+
+        if let Some(&cand) = ordered.first() {
+            let (b, nrem, nbud) = commit_word(turn, prem, &pinned[cand], &remcap, budget);
+            words[t] = pinned[cand].clone();
+            blanks[t] = b;
+            frames.push(GFrame {
+                t,
+                pinned,
+                ordered,
+                cursor: 0,
+                remcap_before: remcap,
+                budget_before: budget,
+            });
+            remcap = nrem;
+            budget = nbud;
+            continue;
+        }
+
+        if trace {
+            eprintln!(
+                "turn {} dead-end (pinned {}, budget {}); backtracking @ step {}",
+                turn.id,
+                pinned.len(),
+                budget,
+                steps
+            );
+        }
+        // Dead end at turn t: backtrack to the deepest frame with an untried
+        // alternative, restoring the bag to before that turn each time.
+        loop {
+            let mut f = match frames.pop() {
+                Some(f) => f,
+                None => return None, // exhausted: no valid fill
+            };
+            remcap = f.remcap_before;
+            budget = f.budget_before;
+            f.cursor += 1;
+            if f.cursor < f.ordered.len() {
+                let cand = f.ordered[f.cursor];
+                let (b, nrem, nbud) = commit_word(&topo.turns[f.t], prem, &f.pinned[cand], &remcap, budget);
+                words[f.t] = f.pinned[cand].clone();
+                blanks[f.t] = b;
+                remcap = nrem;
+                budget = nbud;
+                frames.push(f);
+                break; // resume forward from the next turn
+            }
+            // f had no alternatives left → keep popping (f dropped).
+        }
+    }
+}

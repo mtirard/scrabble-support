@@ -22,7 +22,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
 
     // Flags that take a following value.
-    const VALUE_FLAGS: &[&str] = &["--max-depth", "--samples", "--seed", "--max-attempts"];
+    const VALUE_FLAGS: &[&str] = &["--max-depth", "--samples", "--seed", "--max-attempts", "--dict"];
     let mut positional: Vec<&String> = Vec::new();
     let mut skip_next = false;
     for a in args.iter() {
@@ -72,7 +72,12 @@ fn main() {
             Bias::Uniform
         };
         let emit = args.iter().any(|a| a == "--emit");
-        run_sampler(&p, n_samples, seed, max_attempts, bias, emit);
+        let clean = args.iter().any(|a| a == "--clean");
+        let realise = args.iter().any(|a| a == "--realise");
+        let dict = flag_val(&args, "--dict")
+            .cloned()
+            .unwrap_or_else(|| "/Users/mtirard/Developer/scrabble/CSW21.txt".to_string());
+        run_sampler(&p, n_samples, seed, max_attempts, bias, clean, emit, realise, &dict);
         return;
     }
 
@@ -120,7 +125,18 @@ fn main() {
     }
 }
 
-fn run_sampler(p: &Params, n_samples: usize, seed: u64, max_attempts: u64, bias: Bias, emit: bool) {
+#[allow(clippy::too_many_arguments)]
+fn run_sampler(
+    p: &Params,
+    n_samples: usize,
+    seed: u64,
+    max_attempts: u64,
+    bias: Bias,
+    clean: bool,
+    emit: bool,
+    realise: bool,
+    dict: &str,
+) {
     let prem = Premiums::for_board(p.n);
     let bias_name = match bias {
         Bias::Uniform => "uniform",
@@ -128,11 +144,17 @@ fn run_sampler(p: &Params, n_samples: usize, seed: u64, max_attempts: u64, bias:
         Bias::Dense => "dense",
     };
     println!(
-        "sampling up to {} full supports  (N={} K={} m={}, seed={}, bias={})",
-        n_samples, p.n, p.k, p.m, seed, bias_name
+        "sampling up to {} full supports  (N={} K={} m={}, seed={}, bias={}, mode={})",
+        n_samples,
+        p.n,
+        p.k,
+        p.m,
+        seed,
+        bias_name,
+        if clean { "clean-tree" } else { "any" }
     );
     let start = std::time::Instant::now();
-    let report = sample(p, n_samples, seed, max_attempts, bias);
+    let report = sample(p, n_samples, seed, max_attempts, bias, clean);
     let elapsed = start.elapsed();
 
     println!(
@@ -196,7 +218,66 @@ fn run_sampler(p: &Params, n_samples: usize, seed: u64, max_attempts: u64, bias:
     }
 
     if emit {
-        emit_files(p, &prem, &scored);
+        emit_files(p, &prem, &scored, clean);
+    }
+
+    if realise {
+        if !clean {
+            eprintln!("--realise needs --clean (only clean crossing-tree supports convert to a topology)");
+            return;
+        }
+        realise_top(p, scored.first().map(|(_, pl)| *pl), dict);
+    }
+}
+
+/// Realise the top-ranked clean support into actual CSW21 words with a real
+/// score, using the bag-tracking greedy filler, and print the game.
+fn realise_top(
+    p: &Params,
+    top: Option<&scrabble_support::sample::Played>,
+    dict: &str,
+) {
+    use scrabble_support::solve::realise_greedy;
+    use scrabble_support::topology::Topology;
+    use scrabble_support::words::WordList;
+
+    let Some(pl) = top else {
+        return;
+    };
+    let topo = Topology::from_played(p, pl);
+    let words = match WordList::load(dict, &[p.k, p.k + 1]) {
+        Ok(w) => w,
+        Err(e) => {
+            eprintln!("could not load dictionary {dict}: {e}");
+            return;
+        }
+    };
+    let prem = Premiums::for_board(p.n);
+    let pools: Vec<Vec<String>> = topo
+        .turns
+        .iter()
+        .map(|t| words.of_len(t.length).to_vec())
+        .collect();
+
+    println!("\nrealising top support against {dict} ...");
+    let start = std::time::Instant::now();
+    match realise_greedy(&topo, &prem, &pools, 1_000_000) {
+        Some(f) => {
+            println!("found a valid fill — score {} ({:.2?})", f.score, start.elapsed());
+            for (i, w) in f.words.iter().enumerate() {
+                let b = &f.blanks[i];
+                let tag = if b.is_empty() {
+                    String::new()
+                } else {
+                    format!("  (blanks at {:?})", b)
+                };
+                println!("  turn {:2}: {}{}", i + 1, w, tag);
+            }
+        }
+        None => println!(
+            "no valid CSW21 fill found within the step budget ({:.2?}) — this topology may be unrealizable",
+            start.elapsed()
+        ),
     }
 }
 
@@ -206,6 +287,7 @@ fn emit_files(
     p: &Params,
     prem: &scrabble_support::premium::Premiums,
     scored: &[(scrabble_support::score::Features, &scrabble_support::sample::Played)],
+    clean: bool,
 ) {
     let dir = std::path::Path::new("build/supports");
     if let Err(e) = std::fs::create_dir_all(dir) {
@@ -234,6 +316,14 @@ fn emit_files(
         let path = dir.join(format!("support_{:02}.txt", i + 1));
         if let Err(e) = std::fs::write(&path, s) {
             eprintln!("could not write {}: {e}", path.display());
+        }
+        // For clean-tree supports also emit the filler-ready topology JSON.
+        if clean {
+            let topo = scrabble_support::topology::Topology::from_played(p, pl);
+            let jpath = dir.join(format!("support_{:02}.json", i + 1));
+            if let Err(e) = std::fs::write(&jpath, topo.to_json()) {
+                eprintln!("could not write {}: {e}", jpath.display());
+            }
         }
     }
     println!("\nwrote {count} play-order maps to {}/", dir.display());

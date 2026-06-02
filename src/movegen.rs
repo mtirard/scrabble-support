@@ -44,6 +44,65 @@ pub fn generate_moves(p: &Params, occ: &Bb) -> Vec<Bb> {
     out
 }
 
+/// All legal *clean-crossing-tree* plays onto a non-empty board.
+///
+/// A clean play is `p.k` new cells that, together with exactly ONE already-
+/// occupied "overlap" cell, form a contiguous word of `p.k + 1` cells in a
+/// single line, such that the overlap is the play's ONLY contact with the
+/// existing structure. Equivalently, in bitboard terms, over every window of
+/// `p.k + 1` consecutive in-line cells (the candidate word span):
+///   * exactly one span cell is occupied (the overlap / crossing point), and
+///   * no new cell touches occupancy outside the span —
+///     `(new.dilate() \ span) ∩ occ = ∅`.
+///
+/// That second condition does double duty: the two in-line cells flanking the
+/// span must be empty (so the word is exactly `p.k + 1` long, not longer), and
+/// no new cell may have an occupied perpendicular neighbour (so the play forms
+/// exactly one word, crossing exactly one earlier — perpendicular — word). The
+/// resulting supports are the realizable, dictionary-scoreable family: 1 opener
+/// of `p.k` tiles plus `m-1` single-overlap words forming a crossing *tree*.
+pub fn generate_clean_moves(p: &Params, occ: &Bb) -> Vec<Bb> {
+    debug_assert!(!occ.is_zero(), "use generate_openers on the empty board");
+    let word_len = p.k + 1; // p.k new tiles + 1 reused overlap
+    let mut out = Vec::new();
+    for line in p.row.iter().chain(p.col.iter()) {
+        // bits() is sorted ascending with a constant in-line step (1 for a row,
+        // STRIDE for a column), so a length-`word_len` window is contiguous.
+        let cells = line.bits();
+        if cells.len() < word_len {
+            continue;
+        }
+        for w in cells.windows(word_len) {
+            let span = mask_of(w);
+            if span.and(*occ).popcount() != 1 {
+                continue; // need exactly one crossing cell in the span
+            }
+            // The two in-line cells flanking the span must be empty, else the
+            // word runs longer than word_len — a collinear *extension* of an
+            // existing word, not a crossing. (When the overlap sits at a word
+            // end this is the only thing ruling out a same-line continuation:
+            // the far flank touches the overlap, not a new cell, so the
+            // perpendicular check below would miss it.)
+            let step = w[1] - w[0]; // 1 along a row, STRIDE down a column
+            let mut flanks = Bb::from_bit(w[word_len - 1] + step);
+            if w[0] >= step {
+                flanks = flanks.or(Bb::from_bit(w[0] - step));
+            }
+            if !flanks.and(*occ).is_zero() {
+                continue;
+            }
+            let new = span.and_not(*occ); // the p.k empty cells
+            // No new cell may touch occupancy outside the span (a perpendicular
+            // brush would form an incidental second word).
+            if !new.dilate().and_not(span).and(*occ).is_zero() {
+                continue;
+            }
+            out.push(new);
+        }
+    }
+    out
+}
+
 /// All contiguous K-run openers through the centre, both orientations. The
 /// engine canonicalises and dedups these down to the inequivalent few.
 pub fn generate_openers(p: &Params) -> Vec<Bb> {

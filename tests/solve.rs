@@ -1,0 +1,201 @@
+//! The Clingo dictionary filler: realise a clean crossing-tree topology into
+//! actual CSW21 words with a real score. Tests build tiny hand-made topologies
+//! with in-memory word pools so the solver's choice is pinned down exactly.
+
+use scrabble_support::premium::Premiums;
+use scrabble_support::solve::{realise, realise_greedy, solve};
+use scrabble_support::topology::{Overlap, Topology, Turn};
+
+fn opener(direction: char, row: usize, col: usize, len: usize) -> Turn {
+    Turn { id: 1, direction, row, col, length: len, overlap: None }
+}
+
+/// A crossing turn whose word reuses `index` (1-based, in this word) at the cell
+/// laid by turn `cross_turn` at its position `cross_index`.
+fn crossing(
+    id: usize,
+    direction: char,
+    row: usize,
+    col: usize,
+    len: usize,
+    index: usize,
+    cross_turn: usize,
+    cross_index: usize,
+) -> Turn {
+    Turn {
+        id,
+        direction,
+        row,
+        col,
+        length: len,
+        overlap: Some(Overlap { index, cross_turn, cross_index }),
+    }
+}
+
+fn pool(words: &[&str]) -> Vec<String> {
+    words.iter().map(|w| w.to_string()).collect()
+}
+
+/// Tracer: a 2-turn topology. Opener AB across the centre (H, (7,7)-(7,8));
+/// turn 2 a vertical 3-letter word through (7,7), reusing it at its middle
+/// position. The crossing forces the V word's 2nd letter to equal the opener's
+/// 1st. With pools {AB,XY} × {CAT,DAB}, only opener AB agrees (both CAT and DAB
+/// have 'A' at position 2), and the maximiser prefers DAB (56) over CAT (55).
+#[test]
+fn single_shot_picks_the_max_cross_agreeing_fill() {
+    let prem = Premiums::standard();
+    let topo = Topology {
+        n: 15,
+        k: 2,
+        m: 2,
+        turns: vec![
+            opener('H', 7, 7, 2),
+            // V word cells (6,7),(7,7),(8,7); overlap (7,7) is index 2 here and
+            // crosses turn 1 (opener) at its index 1.
+            crossing(2, 'V', 6, 7, 3, 2, 1, 1),
+        ],
+    };
+    let pools = vec![pool(&["AB", "XY"]), pool(&["CAT", "DAB"])];
+
+    let fill = solve(&topo, &prem, &pools).expect("a valid fill exists");
+
+    assert_eq!(fill.words, vec!["AB".to_string(), "DAB".to_string()]);
+    // Opener AB on centre DW: (1+3)*2 + 50 = 58. DAB: A reused (face 1), new D,B
+    // = 2+3, base 6, +50 = 56. No premiums on the V word's new tiles.
+    assert_eq!(fill.score, 114);
+    assert!(fill.blanks.iter().all(|b| b.is_empty()), "no blanks needed");
+}
+
+/// The crossing constraint is real: if the only opener carries 'X' at the
+/// crossing cell but the only crossing word carries 'A' there, no fill exists.
+#[test]
+fn crossing_disagreement_is_unsatisfiable() {
+    let prem = Premiums::standard();
+    let topo = Topology {
+        n: 15,
+        k: 2,
+        m: 2,
+        turns: vec![
+            opener('H', 7, 7, 2),
+            crossing(2, 'V', 6, 7, 3, 2, 1, 1),
+        ],
+    };
+    // Opener pos 1 = 'X'; V word pos 2 = 'A'. They must agree at the overlap.
+    let pools = vec![pool(&["XY"]), pool(&["CAT"])];
+
+    assert!(solve(&topo, &prem, &pools).is_none(), "X != A at the crossing");
+}
+
+/// The bag has one Q. A fill demanding two new Q tiles is feasible only by
+/// spending a blank, and the realised score must charge that blanked Q as 0.
+#[test]
+fn bag_overflow_forces_a_blank_charged_at_zero() {
+    let prem = Premiums::standard();
+    let topo = Topology {
+        n: 15,
+        k: 2,
+        m: 2,
+        turns: vec![
+            // Opener QI across the centre: Q on (7,7) DW, I on (7,8).
+            opener('H', 7, 7, 2),
+            // V word QIS through (7,8): reuses the I (index 2, crosses opener's
+            // index 2), placing a new Q on (6,8) DL and S on (8,8) DL.
+            crossing(2, 'V', 6, 8, 3, 2, 1, 2),
+        ],
+    };
+    let pools = vec![pool(&["QI"]), pool(&["QIS"])];
+
+    let fill = solve(&topo, &prem, &pools).expect("feasible by spending one blank");
+
+    let n_blanks: usize = fill.blanks.iter().map(Vec::len).sum();
+    assert_eq!(n_blanks, 1, "exactly one Q must be blanked");
+    // Both Q tiles cost 20 (Q=10 × DW opener, or × DL crossing), so whichever is
+    // blanked the total is the same: 125. Without the blank charge it would be
+    // 72 + 73 = 145.
+    assert_eq!(fill.score, 125);
+}
+
+/// The incremental loop must backtrack across batches. A 3-turn chain solved in
+/// batches [{T1,T2},{T3}]. Batch 1's *score-maximal* T2 (JAY, 63) pins a 'Y' at
+/// the cell T3 must reuse, but T3's only word (ODD) needs a 'D' there — batch 2
+/// is then UNSAT. The loop must re-solve batch 1 for its next-best (BAD, 56),
+/// which lets T3 succeed.
+#[test]
+fn incremental_loop_backtracks_when_a_commit_dead_ends_the_next_batch() {
+    let prem = Premiums::standard();
+    let topo = Topology {
+        n: 15,
+        k: 2,
+        m: 3,
+        turns: vec![
+            // T1 opener AB: A on (7,7) DW, B on (7,8).
+            opener('H', 7, 7, 2),
+            // T2 vertical through (7,7): cells (6,7),(7,7),(8,7); reuses the A
+            // (index 2) crossing T1's index 1. Its index-3 cell is (8,7).
+            crossing(2, 'V', 6, 7, 3, 2, 1, 1),
+            // T3 horizontal through (8,7): cells (8,6),(8,7),(8,8); reuses (8,7)
+            // (index 2) crossing T2's index 3.
+            crossing(3, 'H', 8, 6, 3, 2, 2, 3),
+        ],
+    };
+    let pools = vec![
+        pool(&["AB"]),
+        // JAY scores higher (J=8,Y=4) than BAD, so the maximiser prefers it; but
+        // its index-3 letter 'Y' dead-ends T3.
+        pool(&["JAY", "BAD"]),
+        pool(&["ODD"]),
+    ];
+
+    let fill =
+        realise(&topo, &prem, &pools, 2, 0, 8, true).expect("a fill exists after backtracking");
+
+    assert_eq!(fill.words, vec!["AB".to_string(), "BAD".to_string(), "ODD".to_string()]);
+    // AB: (1+3)*2+50 = 58. BAD: new B(3)+D(2), reused A(1) = 6, +50 = 56.
+    // ODD: reused D(2) at (8,7); new O on (8,6) DL = 2, D on (8,8) DL = 4; +50 = 58.
+    assert_eq!(fill.score, 172);
+}
+
+/// The greedy realiser spends hard letters first. Given two equally-completable
+/// openers, it must pick the one with the higher-value (harder-to-place) tiles —
+/// JZ (8+10) over AE (1+1) — keeping the awkward letters out of the tail.
+#[test]
+fn greedy_realiser_spends_hard_letters_first() {
+    let prem = Premiums::standard();
+    let topo = Topology {
+        n: 15,
+        k: 2,
+        m: 2,
+        turns: vec![
+            opener('H', 7, 7, 2),
+            crossing(2, 'V', 6, 7, 3, 2, 1, 1),
+        ],
+    };
+    // Each opener leaves a completable turn 2: AJA needs 'J' at pos 2 (so it
+    // crosses JZ), BAB needs 'A' (so it crosses AE). Both bag-feasible.
+    let pools = vec![pool(&["AE", "JZ"]), pool(&["AJA", "BAB"])];
+
+    let fill = realise_greedy(&topo, &prem, &pools, 100).expect("a fill exists");
+    assert_eq!(fill.words, vec!["JZ".to_string(), "AJA".to_string()], "hardest opener first");
+}
+
+/// The greedy realiser backtracks when the hardest-first choice dead-ends. If the
+/// only turn-2 word needs 'A' at the crossing, the hard opener JZ leaves turn 2
+/// with no candidate, so it must fall back to AE.
+#[test]
+fn greedy_realiser_backtracks_off_a_dead_end() {
+    let prem = Premiums::standard();
+    let topo = Topology {
+        n: 15,
+        k: 2,
+        m: 2,
+        turns: vec![
+            opener('H', 7, 7, 2),
+            crossing(2, 'V', 6, 7, 3, 2, 1, 1),
+        ],
+    };
+    // Only BAB available for turn 2 → needs the opener to carry 'A' at (7,7).
+    let pools = vec![pool(&["AE", "JZ"]), pool(&["BAB"])];
+
+    let fill = realise_greedy(&topo, &prem, &pools, 100).expect("a fill exists after backtrack");
+    assert_eq!(fill.words, vec!["AE".to_string(), "BAB".to_string()]);
+}
