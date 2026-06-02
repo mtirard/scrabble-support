@@ -38,6 +38,60 @@ fn pool(words: &[&str]) -> Vec<String> {
     words.iter().map(|w| w.to_string()).collect()
 }
 
+/// The filler must pin a word against *every* cell it reuses. A weave whose word
+/// crosses two earlier perpendicular words is pinned at both crossing positions,
+/// so only the candidate agreeing with both survives.
+///
+/// Geometry (k=1, one new tile per weave cell):
+///   T1 opener BCD horizontally on (7,4)-(7,6);
+///   T2 vertical through B at (7,4): B,A,R down to (9,4);
+///   T3 vertical through D at (7,6): D,O,E down to (9,6);
+///   T4 horizontal on row 9 reusing (9,4)=R and (9,6)=E, new tile between.
+/// T4's pool offers RYA (fails the E pin), QYE (fails the R pin) and RYE (both).
+#[test]
+fn filler_pins_a_word_against_every_overlap() {
+    let prem = Premiums::standard();
+    let topo = Topology {
+        n: 15,
+        k: 1,
+        m: 4,
+        turns: vec![
+            opener('H', 7, 4, 3),
+            crossing(2, 'V', 7, 4, 3, 1, 1, 1), // reuses T1's (7,4) index 1
+            crossing(3, 'V', 7, 6, 3, 1, 1, 3), // reuses T1's (7,6) index 3
+            Turn {
+                id: 4,
+                word: Word {
+                    direction: 'H',
+                    row: 9,
+                    col: 4,
+                    length: 3,
+                    overlaps: vec![
+                        Overlap { index: 1, cross_turn: 2, cross_index: 3 }, // (9,4)=R
+                        Overlap { index: 3, cross_turn: 3, cross_index: 3 }, // (9,6)=E
+                    ],
+                },
+            },
+        ],
+    };
+    let pools = vec![
+        pool(&["BCD"]),
+        pool(&["BAR"]),
+        pool(&["DOE"]),
+        pool(&["RYA", "QYE", "RYE"]),
+    ];
+
+    let fill = realise_greedy(&topo, &prem, &pools, 100).expect("a valid fill exists");
+    assert_eq!(
+        fill.words,
+        vec!["BCD", "BAR", "DOE", "RYE"]
+            .into_iter()
+            .map(String::from)
+            .collect::<Vec<_>>(),
+        "only RYE agrees with both the R and E crossings"
+    );
+}
+
 /// Tracer: a 2-turn topology. Opener AB across the centre (H, (7,7)-(7,8));
 /// turn 2 a vertical 3-letter word through (7,7), reusing it at its middle
 /// position. The crossing forces the V word's 2nd letter to equal the opener's
