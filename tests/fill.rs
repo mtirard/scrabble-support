@@ -4,22 +4,24 @@
 
 use scrabble_support::fill::{filter_candidates, turn_score};
 use scrabble_support::premium::Premiums;
-use scrabble_support::topology::{Overlap, Turn};
+use scrabble_support::topology::{Overlap, Turn, Word};
 use scrabble_support::words::{fits_in_bag, WordList};
 
 fn opener(direction: char, row: usize, col: usize, len: usize) -> Turn {
-    Turn { id: 1, direction, row, col, length: len, overlap: None }
+    Turn { id: 1, word: Word { direction, row, col, length: len, overlaps: vec![] } }
 }
 
 fn crossing(direction: char, row: usize, col: usize, len: usize, index: usize) -> Turn {
     Turn {
         id: 2,
-        direction,
-        row,
-        col,
-        length: len,
-        // cross_turn/index are irrelevant to scoring (only `index` matters here).
-        overlap: Some(Overlap { index, cross_turn: 1, cross_index: 1 }),
+        word: Word {
+            direction,
+            row,
+            col,
+            length: len,
+            // cross_turn/index are irrelevant to scoring (only `index` matters here).
+            overlaps: vec![Overlap { index, cross_turn: 1, cross_index: 1 }],
+        },
     }
 }
 

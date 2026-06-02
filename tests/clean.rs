@@ -73,10 +73,11 @@ fn clean_moves_reject_incidental_adjacency() {
 /// Word cells of a turn, recomputed from (direction, origin, length) alone —
 /// independent of the converter's internals.
 fn word_cells(t: &Turn) -> Vec<(usize, usize)> {
-    (0..t.length)
-        .map(|i| match t.direction {
-            'H' => (t.row, t.col + i),
-            'V' => (t.row + i, t.col),
+    let w = &t.word;
+    (0..w.length)
+        .map(|i| match w.direction {
+            'H' => (w.row, w.col + i),
+            'V' => (w.row + i, w.col),
             d => panic!("bad direction {d}"),
         })
         .collect()
@@ -111,20 +112,20 @@ fn clean_support_converts_to_a_crossing_tree() {
             let cells = word_cells(t);
             // every cell on-board
             assert!(cells.iter().all(|&(r, c)| r < p.n && c < p.n));
-            match &t.overlap {
-                None => {
+            match t.word.overlaps.as_slice() {
+                [] => {
                     assert_eq!(t.id, 1, "only the opener has no overlap");
-                    assert_eq!(t.length, p.k);
+                    assert_eq!(t.word.length, p.k);
                 }
-                Some(o) => {
-                    assert_eq!(t.length, p.k + 1);
+                [o] => {
+                    assert_eq!(t.word.length, p.k + 1);
                     assert!(o.cross_turn < t.id, "parent precedes child");
                     edges += 1;
 
                     // Independent crossing check: the two words meet at exactly
                     // one cell, perpendicularly, at the recorded positions.
                     let parent = &topo.turns[o.cross_turn - 1];
-                    assert_ne!(parent.direction, t.direction, "crossing is perpendicular");
+                    assert_ne!(parent.word.direction, t.word.direction, "crossing is perpendicular");
                     let pc = word_cells(parent);
                     let here = cells[o.index - 1];
                     assert_eq!(here, pc[o.cross_index - 1], "overlap cell agrees");
@@ -132,6 +133,7 @@ fn clean_support_converts_to_a_crossing_tree() {
                     assert_eq!(shared.len(), 1, "exactly one shared cell");
                     assert_eq!(*shared[0], here);
                 }
+                _ => panic!("a clean-tree turn has at most one overlap"),
             }
             all_cells.extend(cells);
         }

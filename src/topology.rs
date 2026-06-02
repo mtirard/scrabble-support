@@ -15,8 +15,8 @@ use crate::legality::{line_of, Line};
 use crate::params::Params;
 use crate::sample::Played;
 
-/// Where a turn crosses an earlier turn: `index` is the 1-based position of the
-/// overlap cell within *this* turn's word; `cross_turn` / `cross_index` name the
+/// Where a word reuses an earlier turn's cell: `index` is the 1-based position of
+/// the reused cell within *this* word; `cross_turn` / `cross_index` name the
 /// earlier turn whose word laid that cell and the 1-based position within it.
 /// The two characters at those positions must agree — the filler's crossing
 /// constraint.
@@ -27,18 +27,28 @@ pub struct Overlap {
     pub cross_index: usize,
 }
 
-/// One play, geometrically. `id` is 1-based in play order (opener = 1).
-/// `direction` is `'H'` (along a row) or `'V'` (down a column); `(row, col)` is
-/// the word's origin (its minimal cell); `length` is `p.k` for the opener and
-/// `p.k + 1` otherwise. `overlap` is `None` only for the opener.
+/// One word on the board, geometrically. `direction` is `'H'` (along a row) or
+/// `'V'` (down a column); `(row, col)` is the word's origin (its minimal cell);
+/// `length` is the cell count. `overlaps` lists every cell this word *reuses*
+/// from earlier turns (sorted by `index`), each scoring face value and counting
+/// no new tile; it is empty for the opener. In the clean crossing-tree family a
+/// non-opener word has exactly one overlap, but the type admits several.
 #[derive(Clone, Debug)]
-pub struct Turn {
-    pub id: usize,
+pub struct Word {
     pub direction: char,
     pub row: usize,
     pub col: usize,
     pub length: usize,
-    pub overlap: Option<Overlap>,
+    pub overlaps: Vec<Overlap>,
+}
+
+/// One play: the word laid along the rack's line. `id` is 1-based in play order
+/// (opener = 1). Parallel-adjacency cross-words (a future extension) would attach
+/// here as an additional `incidental: Vec<Word>` summed alongside `word`.
+#[derive(Clone, Debug)]
+pub struct Turn {
+    pub id: usize,
+    pub word: Word,
 }
 
 #[derive(Clone, Debug)]
@@ -109,8 +119,8 @@ impl Topology {
         let mut occ = Bb::ZERO;
         for (i, block) in played.blocks.iter().enumerate() {
             let span = &spans[i];
-            let overlap = if occ.is_zero() {
-                None // opener
+            let overlaps = if occ.is_zero() {
+                Vec::new() // opener
             } else {
                 let cell = block.dilate().and(occ).and({
                     let (line, _) = line_mask(p, block);
@@ -123,19 +133,21 @@ impl Topology {
                     .iter()
                     .position(|b| b.get(ocell.0, ocell.1))
                     .expect("overlap cell was laid by some earlier play");
-                Some(Overlap {
+                vec![Overlap {
                     index: index_in(span, ocell),
                     cross_turn: cross_turn + 1,
                     cross_index: index_in(&spans[cross_turn], ocell),
-                })
+                }]
             };
             turns.push(Turn {
                 id: i + 1,
-                direction: span.direction,
-                row: span.origin.0,
-                col: span.origin.1,
-                length: span.cells.len(),
-                overlap,
+                word: Word {
+                    direction: span.direction,
+                    row: span.origin.0,
+                    col: span.origin.1,
+                    length: span.cells.len(),
+                    overlaps,
+                },
             });
             occ = occ.or(*block);
         }
@@ -158,21 +170,25 @@ impl Topology {
         ));
         s.push_str("  \"turns\": [\n");
         for (i, t) in self.turns.iter().enumerate() {
-            let overlap = match &t.overlap {
-                None => "null".to_string(),
-                Some(o) => format!(
-                    "{{ \"index\": {}, \"cross\": {{ \"turn\": {}, \"index\": {} }} }}",
-                    o.index, o.cross_turn, o.cross_index
-                ),
-            };
+            let w = &t.word;
+            let overlaps: Vec<String> = w
+                .overlaps
+                .iter()
+                .map(|o| {
+                    format!(
+                        "{{ \"index\": {}, \"cross\": {{ \"turn\": {}, \"index\": {} }} }}",
+                        o.index, o.cross_turn, o.cross_index
+                    )
+                })
+                .collect();
             s.push_str(&format!(
-                "    {{ \"id\": {}, \"direction\": \"{}\", \"row\": {}, \"col\": {}, \"length\": {}, \"overlap\": {} }}{}\n",
+                "    {{ \"id\": {}, \"direction\": \"{}\", \"row\": {}, \"col\": {}, \"length\": {}, \"overlaps\": [{}] }}{}\n",
                 t.id,
-                t.direction,
-                t.row,
-                t.col,
-                t.length,
-                overlap,
+                w.direction,
+                w.row,
+                w.col,
+                w.length,
+                overlaps.join(", "),
                 if i + 1 < self.turns.len() { "," } else { "" }
             ));
         }

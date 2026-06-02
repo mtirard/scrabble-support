@@ -52,14 +52,14 @@ fn lc(i: usize) -> char {
     (b'a' + i as u8) as char
 }
 
-/// New-tile letter counts of `word` on `turn`: the full word counts minus the
-/// one reused overlap letter (the opener has no overlap, so full counts).
+/// New-tile letter counts of `word` on `turn`: the full word counts minus every
+/// reused overlap letter (the opener has none, so full counts).
 fn contrib_counts(turn: &Turn, word: &str) -> [u8; 26] {
     let mut c = [0u8; 26];
     for b in word.bytes() {
         c[li(b)] += 1;
     }
-    if let Some(o) = turn.overlap {
+    for o in &turn.word.overlaps {
         c[li(word.as_bytes()[o.index - 1])] -= 1;
     }
     c
@@ -109,7 +109,7 @@ fn build_program(
         let empty = Vec::new();
         let cp = crosspos.get(&id).unwrap_or(&empty);
         for (c, word) in pool.iter().enumerate() {
-            debug_assert_eq!(word.len(), turn.length, "pool word wrong length");
+            debug_assert_eq!(word.len(), turn.word.length, "pool word wrong length");
             s.push_str(&format!("cand({id},{c}).\n"));
             let sc = turn_score(prem, turn, word, &[]);
             s.push_str(&format!("score({id},{c},{sc}).\n"));
@@ -207,10 +207,9 @@ fn solve_choices(program: &str, optimal: bool) -> Option<HashMap<usize, usize>> 
 /// reused overlap tile contributes none). Blanks never change this — a blank on
 /// a word-premium square still multiplies; it merely scores 0 itself.
 fn word_mult(prem: &Premiums, turn: &Turn) -> u32 {
-    let overlap = turn.overlap.map(|o| o.index - 1);
     let mut m = 1u32;
     for (i, &(r, c)) in turn_cells(turn).iter().enumerate() {
-        if Some(i) == overlap {
+        if turn.word.overlaps.iter().any(|o| o.index - 1 == i) {
             continue;
         }
         if prem.tw.get(r, c) {
@@ -245,11 +244,10 @@ fn place_blanks(
     let mut by_letter: Vec<Vec<(usize, usize, u32)>> = vec![Vec::new(); 26];
     let mut demand = [0u32; 26];
     for (t, turn) in turns.iter().enumerate() {
-        let overlap = turn.overlap.map(|o| o.index - 1);
         let wmult = word_mult(prem, turn);
         let bytes = words[t].as_bytes();
         for (i, &(r, c)) in turn_cells(turn).iter().enumerate() {
-            if Some(i) == overlap {
+            if turn.word.overlaps.iter().any(|o| o.index - 1 == i) {
                 continue; // reused tile: not drawn from the bag
             }
             let l = li(bytes[i]);
@@ -288,11 +286,16 @@ fn demand_of(turns: &[&Turn], words: &[String]) -> [u32; 26] {
     d
 }
 
-/// All crossing edges of a topology (one per non-opener turn).
+/// All crossing edges of a topology (one per reused cell across all turns).
 fn all_edges(topo: &Topology) -> Vec<Edge> {
     topo.turns
         .iter()
-        .filter_map(|t| t.overlap.map(|o| (t.id, o.index, o.cross_turn, o.cross_index)))
+        .flat_map(|t| {
+            t.word
+                .overlaps
+                .iter()
+                .map(move |o| (t.id, o.index, o.cross_turn, o.cross_index))
+        })
         .collect()
 }
 
@@ -410,22 +413,24 @@ pub fn realise(
         let mut edges: Vec<Edge> = Vec::new();
         for turn in &turns {
             let raw = &pools[turn.id - 1];
-            let mut pool = match turn.overlap {
-                Some(o) if o.cross_turn - 1 < start => {
-                    // Parent committed: pin our overlap letter to the parent's.
+            // Each overlap whose parent is already committed pins a letter; each
+            // overlap whose parent is in this same batch becomes an in-solve edge.
+            let mut pins: Vec<(usize, u8)> = Vec::new();
+            for o in &turn.word.overlaps {
+                if o.cross_turn - 1 < start {
                     let parent_word = &words[o.cross_turn - 1];
-                    let pin = parent_word.as_bytes()[o.cross_index - 1];
-                    filter_candidates(raw, &[(o.index - 1, pin)])
-                        .iter()
-                        .map(|w| w.to_string())
-                        .collect()
-                }
-                Some(o) => {
-                    // Parent in this same batch: an in-solve crossing constraint.
+                    pins.push((o.index - 1, parent_word.as_bytes()[o.cross_index - 1]));
+                } else {
                     edges.push((turn.id, o.index, o.cross_turn, o.cross_index));
-                    raw.clone()
                 }
-                None => raw.clone(),
+            }
+            let mut pool: Vec<String> = if pins.is_empty() {
+                raw.clone()
+            } else {
+                filter_candidates(raw, &pins)
+                    .iter()
+                    .map(|w| w.to_string())
+                    .collect()
             };
             let n_before = pool.len();
             if cap_pool(turn, prem, &mut pool, pool_cap) && std::env::var("REALISE_TRACE").is_ok() {
@@ -549,20 +554,24 @@ struct GFrame {
     budget_before: u32,
 }
 
-/// Pin a turn's pool by its already-committed parent (the opener keeps the full
-/// pool), returning owned candidate words.
+/// Pin a turn's pool by its already-committed parents (the opener keeps the full
+/// pool), returning owned candidate words. In tree order every parent precedes
+/// its child, so all of a turn's overlaps are pinnable here.
 fn pin_pool(turn: &Turn, words: &[String], pools: &[Vec<String>]) -> Vec<String> {
     let raw = &pools[turn.id - 1];
-    match turn.overlap {
-        Some(o) => {
-            let pin = words[o.cross_turn - 1].as_bytes()[o.cross_index - 1];
-            filter_candidates(raw, &[(o.index - 1, pin)])
-                .iter()
-                .map(|w| w.to_string())
-                .collect()
-        }
-        None => raw.clone(),
+    if turn.word.overlaps.is_empty() {
+        return raw.clone();
     }
+    let pins: Vec<(usize, u8)> = turn
+        .word
+        .overlaps
+        .iter()
+        .map(|o| (o.index - 1, words[o.cross_turn - 1].as_bytes()[o.cross_index - 1]))
+        .collect();
+    filter_candidates(raw, &pins)
+        .iter()
+        .map(|w| w.to_string())
+        .collect()
 }
 
 /// Bag-feasible candidate indices of `pinned`, ordered hardest-first (then by

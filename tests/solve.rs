@@ -4,10 +4,10 @@
 
 use scrabble_support::premium::Premiums;
 use scrabble_support::solve::{realise, realise_greedy, solve};
-use scrabble_support::topology::{Overlap, Topology, Turn};
+use scrabble_support::topology::{Overlap, Topology, Turn, Word};
 
 fn opener(direction: char, row: usize, col: usize, len: usize) -> Turn {
-    Turn { id: 1, direction, row, col, length: len, overlap: None }
+    Turn { id: 1, word: Word { direction, row, col, length: len, overlaps: vec![] } }
 }
 
 /// A crossing turn whose word reuses `index` (1-based, in this word) at the cell
@@ -24,11 +24,13 @@ fn crossing(
 ) -> Turn {
     Turn {
         id,
-        direction,
-        row,
-        col,
-        length: len,
-        overlap: Some(Overlap { index, cross_turn, cross_index }),
+        word: Word {
+            direction,
+            row,
+            col,
+            length: len,
+            overlaps: vec![Overlap { index, cross_turn, cross_index }],
+        },
     }
 }
 

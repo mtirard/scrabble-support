@@ -256,7 +256,7 @@ fn realise_top(
     let pools: Vec<Vec<String>> = topo
         .turns
         .iter()
-        .map(|t| words.of_len(t.length).to_vec())
+        .map(|t| words.of_len(t.word.length).to_vec())
         .collect();
 
     println!("\nrealising top support against {dict} ...");

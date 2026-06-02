@@ -22,10 +22,10 @@ fn main() {
     let pools: Vec<Vec<String>> = topo
         .turns
         .iter()
-        .map(|t| words.of_len(t.length).to_vec())
+        .map(|t| words.of_len(t.word.length).to_vec())
         .collect();
     for (i, pl) in pools.iter().enumerate() {
-        println!("  turn {} len {} pool {}", i + 1, topo.turns[i].length, pl.len());
+        println!("  turn {} len {} pool {}", i + 1, topo.turns[i].word.length, pl.len());
     }
 
     let start = std::time::Instant::now();
@@ -49,7 +49,7 @@ fn main() {
 fn verify(topo: &Topology, f: &scrabble_support::solve::Fill) {
     use scrabble_support::words::{li, BAG};
     for t in &topo.turns {
-        if let Some(o) = t.overlap {
+        for o in &t.word.overlaps {
             let a = f.words[t.id - 1].as_bytes()[o.index - 1];
             let b = f.words[o.cross_turn - 1].as_bytes()[o.cross_index - 1];
             assert_eq!(a, b, "crossing disagree turn {} vs {}", t.id, o.cross_turn);
@@ -58,10 +58,9 @@ fn verify(topo: &Topology, f: &scrabble_support::solve::Fill) {
     let mut used = [0i32; 26];
     let mut n_blanks = 0;
     for (i, t) in topo.turns.iter().enumerate() {
-        let overlap = t.overlap.map(|o| o.index - 1);
         let bytes = f.words[i].as_bytes();
         for p in 0..bytes.len() {
-            if Some(p) == overlap {
+            if t.word.overlaps.iter().any(|o| o.index - 1 == p) {
                 continue; // reused tile, not from bag
             }
             if f.blanks[i].contains(&p) {

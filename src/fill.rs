@@ -8,29 +8,35 @@
 //! not contribute to the word multiplier; +50 bingo bonus every turn.
 
 use crate::premium::Premiums;
-use crate::topology::Turn;
+use crate::topology::{Turn, Word};
 use crate::words::{li, VALUES};
 
 /// Board cells a word occupies, in word order.
-pub fn turn_cells(turn: &Turn) -> Vec<(usize, usize)> {
-    (0..turn.length)
-        .map(|i| match turn.direction {
-            'H' => (turn.row, turn.col + i),
-            'V' => (turn.row + i, turn.col),
+pub fn word_cells(word: &Word) -> Vec<(usize, usize)> {
+    (0..word.length)
+        .map(|i| match word.direction {
+            'H' => (word.row, word.col + i),
+            'V' => (word.row + i, word.col),
             d => panic!("bad direction {d}"),
         })
         .collect()
 }
 
-/// Score of playing `word` on `turn`. `blanks` lists 0-based positions in the
-/// word that are blank tiles (score 0). `word` must have length `turn.length`
-/// and be uppercase ASCII.
-pub fn turn_score(prem: &Premiums, turn: &Turn, word: &str, blanks: &[usize]) -> u32 {
-    let cells = turn_cells(turn);
-    let bytes = word.as_bytes();
-    debug_assert_eq!(bytes.len(), turn.length);
-    // 0-based position of the reused overlap tile, if any (None for the opener).
-    let overlap = turn.overlap.map(|o| o.index - 1);
+/// Board cells a turn's played word occupies, in word order.
+pub fn turn_cells(turn: &Turn) -> Vec<(usize, usize)> {
+    word_cells(&turn.word)
+}
+
+/// Premium-aware score of one `word` with letters `letters`, *without* the bingo
+/// bonus. `blanks` lists 0-based positions that are blank tiles (score 0).
+/// Reused cells (`word.overlaps`) score face value with no letter/word
+/// multiplier and do not contribute to the word multiplier — they are tiles
+/// already on the board, paid for once when first laid. `letters` must have
+/// length `word.length` and be uppercase ASCII.
+pub fn word_score(prem: &Premiums, word: &Word, letters: &str, blanks: &[usize]) -> u32 {
+    let cells = word_cells(word);
+    let bytes = letters.as_bytes();
+    debug_assert_eq!(bytes.len(), word.length);
 
     let mut base = 0u32;
     let mut word_mult = 1u32;
@@ -40,7 +46,7 @@ pub fn turn_score(prem: &Premiums, turn: &Turn, word: &str, blanks: &[usize]) ->
         } else {
             VALUES[li(bytes[i])]
         };
-        if Some(i) == overlap {
+        if word.overlaps.iter().any(|o| o.index - 1 == i) {
             // Reused tile: face value, no letter or word multiplier.
             base += val;
             continue;
@@ -60,7 +66,14 @@ pub fn turn_score(prem: &Premiums, turn: &Turn, word: &str, blanks: &[usize]) ->
             word_mult *= 2;
         }
     }
-    base * word_mult + 50
+    base * word_mult
+}
+
+/// Score of playing `letters` on `turn`: the played word's score plus the +50
+/// bingo bonus (one per play). Parallel-adjacency cross-words would add their
+/// own `word_score` terms here.
+pub fn turn_score(prem: &Premiums, turn: &Turn, letters: &str, blanks: &[usize]) -> u32 {
+    word_score(prem, &turn.word, letters, blanks) + 50
 }
 
 /// Keep only words satisfying every `(0-based position, letter byte)` pin — the
