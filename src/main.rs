@@ -8,7 +8,7 @@ use scrabble_support::engine_a::enumerate;
 use scrabble_support::params::Params;
 use scrabble_support::premium::Premiums;
 use scrabble_support::render::render;
-use scrabble_support::sample::sample;
+use scrabble_support::sample::{sample, Bias};
 use scrabble_support::score::features;
 use scrabble_support::witness::is_reachable;
 
@@ -64,7 +64,14 @@ fn main() {
         let max_attempts = flag_val(&args, "--max-attempts")
             .and_then(|s| s.parse().ok())
             .unwrap_or(100_000);
-        run_sampler(&p, n_samples, seed, max_attempts);
+        let bias = if args.iter().any(|a| a == "--sparse") {
+            Bias::Sparse
+        } else if args.iter().any(|a| a == "--dense") {
+            Bias::Dense
+        } else {
+            Bias::Uniform
+        };
+        run_sampler(&p, n_samples, seed, max_attempts, bias);
         return;
     }
 
@@ -112,14 +119,19 @@ fn main() {
     }
 }
 
-fn run_sampler(p: &Params, n_samples: usize, seed: u64, max_attempts: u64) {
+fn run_sampler(p: &Params, n_samples: usize, seed: u64, max_attempts: u64, bias: Bias) {
     let prem = Premiums::for_board(p.n);
+    let bias_name = match bias {
+        Bias::Uniform => "uniform",
+        Bias::Sparse => "sparse",
+        Bias::Dense => "dense",
+    };
     println!(
-        "sampling up to {} full supports  (N={} K={} m={}, seed={})",
-        n_samples, p.n, p.k, p.m, seed
+        "sampling up to {} full supports  (N={} K={} m={}, seed={}, bias={})",
+        n_samples, p.n, p.k, p.m, seed, bias_name
     );
     let start = std::time::Instant::now();
-    let report = sample(p, n_samples, seed, max_attempts);
+    let report = sample(p, n_samples, seed, max_attempts, bias);
     let elapsed = start.elapsed();
 
     println!(

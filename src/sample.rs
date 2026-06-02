@@ -44,6 +44,31 @@ pub struct SampleReport {
     pub deepest: usize,
 }
 
+/// Move-selection bias for the randomised DFS. "Contact" of a play = the number
+/// of (new-cell, occupied-cell) adjacencies; low contact reaches outward into
+/// empty space (sparse, tendril-like), high contact fills in (dense, blobby).
+#[derive(Clone, Copy, PartialEq)]
+pub enum Bias {
+    Uniform,
+    Sparse,
+    Dense,
+}
+
+#[inline]
+fn contact(new: &Bb, occ: &Bb) -> u32 {
+    new.dilate().and(*occ).popcount()
+}
+
+/// Order moves for exploration under the given bias (random tie-break).
+fn order_moves(moves: &mut Vec<Bb>, occ: &Bb, bias: Bias, rng: &mut Rng) {
+    rng.shuffle(moves); // random baseline / tie-break
+    match bias {
+        Bias::Uniform => {}
+        Bias::Sparse => moves.sort_by_key(|m| contact(m, occ)),
+        Bias::Dense => moves.sort_by_key(|m| std::cmp::Reverse(contact(m, occ))),
+    }
+}
+
 /// Randomised DFS from `board` (at `depth` plays) trying to reach `p.m`. Returns
 /// a full-depth board if found within `budget` node expansions. Updates `deepest`.
 fn descend(
@@ -53,6 +78,7 @@ fn descend(
     rng: &mut Rng,
     budget: &mut u64,
     deepest: &mut usize,
+    bias: Bias,
 ) -> Option<Bb> {
     if depth > *deepest {
         *deepest = depth;
@@ -66,10 +92,10 @@ fn descend(
     *budget -= 1;
 
     let mut moves = generate_moves(p, board);
-    rng.shuffle(&mut moves);
+    order_moves(&mut moves, board, bias, rng);
     for new in moves {
         let child = board.or(new);
-        if let Some(full) = descend(p, &child, depth + 1, rng, budget, deepest) {
+        if let Some(full) = descend(p, &child, depth + 1, rng, budget, deepest, bias) {
             return Some(full);
         }
     }
@@ -77,7 +103,13 @@ fn descend(
 }
 
 /// Collect up to `n_samples` distinct canonical full supports.
-pub fn sample(p: &Params, n_samples: usize, seed: u64, max_attempts: u64) -> SampleReport {
+pub fn sample(
+    p: &Params,
+    n_samples: usize,
+    seed: u64,
+    max_attempts: u64,
+    bias: Bias,
+) -> SampleReport {
     let mut rng = Rng::new(seed);
     let openers = generate_openers(p);
     let mut found: HashSet<Bb> = HashSet::new();
@@ -89,7 +121,7 @@ pub fn sample(p: &Params, n_samples: usize, seed: u64, max_attempts: u64) -> Sam
         let opener = openers[rng.below(openers.len())];
         // Budget per attempt grows generously with m; restart on exhaustion.
         let mut budget = 200_000u64;
-        if let Some(full) = descend(p, &opener, 1, &mut rng, &mut budget, &mut deepest) {
+        if let Some(full) = descend(p, &opener, 1, &mut rng, &mut budget, &mut deepest, bias) {
             found.insert(canonical(p, &full));
         }
     }
