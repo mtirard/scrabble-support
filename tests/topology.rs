@@ -6,7 +6,19 @@
 use scrabble_support::bitboard::Bb;
 use scrabble_support::params::Params;
 use scrabble_support::sample::{sample, Bias, Family, Played};
-use scrabble_support::topology::Topology;
+use scrabble_support::topology::{Topology, Turn};
+
+/// Board cells of a turn's word, from (direction, origin, length) alone.
+fn word_cells(t: &Turn) -> Vec<(usize, usize)> {
+    let w = &t.word;
+    (0..w.length)
+        .map(|i| match w.direction {
+            'H' => (w.row, w.col + i),
+            'V' => (w.row + i, w.col),
+            d => panic!("bad direction {d}"),
+        })
+        .collect()
+}
 
 fn block(cells: &[(usize, usize)]) -> Bb {
     let mut b = Bb::ZERO;
@@ -77,8 +89,18 @@ fn crossing_sampler_reaches_a_full_support_that_converts() {
                 assert!(t.word.overlaps.is_empty(), "opener reuses nothing");
             } else {
                 assert!(!t.word.overlaps.is_empty(), "a later play crosses earlier");
+                let cells = word_cells(t);
                 for o in &t.word.overlaps {
                     assert!(o.cross_turn < t.id, "crossing a strictly earlier play");
+                    // The reused cell named on both sides must be the same board
+                    // cell, and the crossing must be perpendicular.
+                    let parent = &topo.turns[o.cross_turn - 1];
+                    assert_ne!(parent.word.direction, t.word.direction, "perpendicular");
+                    assert_eq!(
+                        cells[o.index - 1],
+                        word_cells(parent)[o.cross_index - 1],
+                        "overlap cell agrees across the two crossing words"
+                    );
                 }
             }
             edges += t.word.overlaps.len();
