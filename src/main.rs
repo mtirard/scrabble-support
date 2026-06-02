@@ -7,7 +7,7 @@
 use scrabble_support::engine_a::enumerate;
 use scrabble_support::params::Params;
 use scrabble_support::premium::Premiums;
-use scrabble_support::render::render;
+use scrabble_support::render::{render, render_order};
 use scrabble_support::sample::{sample, Bias};
 use scrabble_support::score::features;
 use scrabble_support::witness::is_reachable;
@@ -71,7 +71,8 @@ fn main() {
         } else {
             Bias::Uniform
         };
-        run_sampler(&p, n_samples, seed, max_attempts, bias);
+        let emit = args.iter().any(|a| a == "--emit");
+        run_sampler(&p, n_samples, seed, max_attempts, bias, emit);
         return;
     }
 
@@ -119,7 +120,7 @@ fn main() {
     }
 }
 
-fn run_sampler(p: &Params, n_samples: usize, seed: u64, max_attempts: u64, bias: Bias) {
+fn run_sampler(p: &Params, n_samples: usize, seed: u64, max_attempts: u64, bias: Bias, emit: bool) {
     let prem = Premiums::for_board(p.n);
     let bias_name = match bias {
         Bias::Uniform => "uniform",
@@ -150,7 +151,7 @@ fn run_sampler(p: &Params, n_samples: usize, seed: u64, max_attempts: u64, bias:
     let mut scored: Vec<_> = report
         .supports
         .iter()
-        .map(|s| (features(p, &prem, s), s))
+        .map(|pl| (features(p, &prem, &pl.support), pl))
         .collect();
     scored.sort_by(|a, b| b.0.weighted().partial_cmp(&a.0.weighted()).unwrap());
 
@@ -178,7 +179,7 @@ fn run_sampler(p: &Params, n_samples: usize, seed: u64, max_attempts: u64, bias:
         summary("len_sum", &scored.iter().map(|(f, _)| f.word_len_sum as f64).collect::<Vec<_>>());
     }
 
-    for (rank, (f, s)) in scored.iter().take(5).enumerate() {
+    for (rank, (f, pl)) in scored.iter().take(5).enumerate() {
         println!(
             "\n#{} score={:.1}  TW={} DW={} TL={} DL={}  words={} len_sum={} longest={}",
             rank + 1,
@@ -191,6 +192,49 @@ fn run_sampler(p: &Params, n_samples: usize, seed: u64, max_attempts: u64, bias:
             f.word_len_sum,
             f.longest_word
         );
-        print!("{}", render(p, &prem, s));
+        print!("{}", render(p, &prem, &pl.support));
     }
+
+    if emit {
+        emit_files(p, &prem, &scored);
+    }
+}
+
+/// Write the top-ranked supports to ./build/ as play-order maps. Each occupied
+/// cell shows the play (A..N) that placed it — one valid build order.
+fn emit_files(
+    p: &Params,
+    prem: &scrabble_support::premium::Premiums,
+    scored: &[(scrabble_support::score::Features, &scrabble_support::sample::Played)],
+) {
+    let dir = std::path::Path::new("build/supports");
+    if let Err(e) = std::fs::create_dir_all(dir) {
+        eprintln!("could not create {}: {e}", dir.display());
+        return;
+    }
+    let count = scored.len().min(20);
+    for (i, (f, pl)) in scored.iter().take(count).enumerate() {
+        let mut s = String::new();
+        s.push_str(&format!(
+            "# support {:02}  score={:.1}\n# TW={} DW={} TL={} DL={}  words={} len_sum={} longest={}\n",
+            i + 1,
+            f.weighted(),
+            f.tw,
+            f.dw,
+            f.tl,
+            f.dl,
+            f.word_count,
+            f.word_len_sum,
+            f.longest_word
+        ));
+        s.push_str("# play order (A = opener, then B, C, ... through the last play):\n\n");
+        s.push_str(&render_order(p, &pl.blocks));
+        s.push_str("\n# premium overlay (# occupied; W/w = TW/DW, L/l = TL/DL on empties):\n\n");
+        s.push_str(&render(p, prem, &pl.support));
+        let path = dir.join(format!("support_{:02}.txt", i + 1));
+        if let Err(e) = std::fs::write(&path, s) {
+            eprintln!("could not write {}: {e}", path.display());
+        }
+    }
+    println!("\nwrote {count} play-order maps to {}/", dir.display());
 }

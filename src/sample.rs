@@ -3,7 +3,7 @@
 //! Engine A move-gen/legality core unchanged. Also answers the existence probe:
 //! can a random game reach m bingos at all?
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 use crate::bitboard::Bb;
 use crate::canon::canonical;
@@ -37,8 +37,16 @@ impl Rng {
     }
 }
 
+/// A sampled support together with one valid play order: `blocks[i]` is the K
+/// new cells of the (i+1)-th play (block 0 is the opener).
+#[derive(Clone)]
+pub struct Played {
+    pub support: Bb,
+    pub blocks: Vec<Bb>,
+}
+
 pub struct SampleReport {
-    pub supports: Vec<Bb>,
+    pub supports: Vec<Played>,
     pub attempts: u64,
     /// Deepest depth any attempt reached (existence signal).
     pub deepest: usize,
@@ -79,15 +87,16 @@ fn descend(
     budget: &mut u64,
     deepest: &mut usize,
     bias: Bias,
-) -> Option<Bb> {
+    path: &mut Vec<Bb>,
+) -> bool {
     if depth > *deepest {
         *deepest = depth;
     }
     if depth == p.m {
-        return Some(*board);
+        return true;
     }
     if *budget == 0 {
-        return None;
+        return false;
     }
     *budget -= 1;
 
@@ -95,11 +104,13 @@ fn descend(
     order_moves(&mut moves, board, bias, rng);
     for new in moves {
         let child = board.or(new);
-        if let Some(full) = descend(p, &child, depth + 1, rng, budget, deepest, bias) {
-            return Some(full);
+        path.push(new);
+        if descend(p, &child, depth + 1, rng, budget, deepest, bias, path) {
+            return true;
         }
+        path.pop();
     }
-    None
+    false
 }
 
 /// Collect up to `n_samples` distinct canonical full supports.
@@ -112,7 +123,8 @@ pub fn sample(
 ) -> SampleReport {
     let mut rng = Rng::new(seed);
     let openers = generate_openers(p);
-    let mut found: HashSet<Bb> = HashSet::new();
+    // canonical form -> one representative play order (dedup by support shape).
+    let mut found: HashMap<Bb, Played> = HashMap::new();
     let mut attempts = 0u64;
     let mut deepest = 0usize;
 
@@ -121,13 +133,17 @@ pub fn sample(
         let opener = openers[rng.below(openers.len())];
         // Budget per attempt grows generously with m; restart on exhaustion.
         let mut budget = 200_000u64;
-        if let Some(full) = descend(p, &opener, 1, &mut rng, &mut budget, &mut deepest, bias) {
-            found.insert(canonical(p, &full));
+        let mut path = vec![opener];
+        if descend(p, &opener, 1, &mut rng, &mut budget, &mut deepest, bias, &mut path) {
+            let support = path.iter().fold(Bb::ZERO, |acc, b| acc.or(*b));
+            found
+                .entry(canonical(p, &support))
+                .or_insert(Played { support, blocks: path });
         }
     }
 
     SampleReport {
-        supports: found.into_iter().collect(),
+        supports: found.into_values().collect(),
         attempts,
         deepest,
     }
