@@ -3,14 +3,14 @@
 //! the incremental loop is actually needed.
 use scrabble_support::params::Params;
 use scrabble_support::premium::Premiums;
-use scrabble_support::sample::{sample, Bias};
+use scrabble_support::sample::{sample, Bias, Family};
 use scrabble_support::solve::realise_greedy;
 use scrabble_support::topology::Topology;
 use scrabble_support::words::WordList;
 
 fn main() {
     let p = Params::new(15, 7, 14);
-    let report = sample(&p, 1, 7, 500, Bias::Sparse, true);
+    let report = sample(&p, 1, 7, 500, Bias::Sparse, Family::Tree);
     let played = report.supports.first().expect("a clean support");
     let mut topo = Topology::from_played(&p, played);
     let prefix: usize = std::env::var("PREFIX").ok().and_then(|s| s.parse().ok()).unwrap_or(topo.turns.len());

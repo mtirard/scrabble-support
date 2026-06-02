@@ -103,6 +103,72 @@ pub fn generate_clean_moves(p: &Params, occ: &Bb) -> Vec<Bb> {
     out
 }
 
+/// All legal *clean crossing* plays onto a non-empty board — the wider family
+/// that generalises [`generate_clean_moves`] along two axes: a play may cross
+/// **several** earlier perpendicular words (multiple overlaps), and the word may
+/// be **any length** `>= K+1` (not fixed at `K+1`).
+///
+/// A move is `p.k` new cells that are `p.k` consecutive entries in a line's empty
+/// list — so the cells between consecutive new cells are already occupied
+/// (reused), gapless by construction. The word is that run extended outward
+/// through any contiguous occupied cells (so an overlap may sit at a word end).
+/// A move is kept iff:
+///   * it reuses at least one earlier cell (the crossing/connection), and
+///   * no two reused cells are in-line adjacent — a run of `>= 2` would be a
+///     *swallowed collinear word*, which this family excludes (and which the
+///     converter's contiguity invariant forbids), so every reused cell is an
+///     isolated perpendicular crossing, and
+///   * no new cell touches occupancy outside the word's span — a perpendicular
+///     brush would form an incidental second word (parallel adjacency, deferred).
+///
+/// `generate_clean_moves` is the special case of exactly one overlap and length
+/// `K+1`; its outputs are a subset of these.
+pub fn generate_crossing_moves(p: &Params, occ: &Bb) -> Vec<Bb> {
+    debug_assert!(!occ.is_zero(), "use generate_openers on the empty board");
+    let mut out = Vec::new();
+    for line in p.row.iter().chain(p.col.iter()) {
+        let line_cells = line.bits(); // sorted ascending, constant in-line step
+        if line_cells.len() < 2 {
+            continue;
+        }
+        let step = line_cells[1] - line_cells[0]; // 1 for a row, STRIDE for a col
+        let empties = line_empties(line, occ);
+        if empties.len() < p.k {
+            continue;
+        }
+        for w in empties.windows(p.k) {
+            let new = mask_of(w);
+            // The word: the new cells extended outward through contiguous
+            // occupied cells (an overlap may flank the new run at either end).
+            let mut a = w[0];
+            while a >= step && line.get_bit(a - step) && occ.get_bit(a - step) {
+                a -= step;
+            }
+            let mut b = w[p.k - 1];
+            while line.get_bit(b + step) && occ.get_bit(b + step) {
+                b += step;
+            }
+            let span = p.line_interval(line, a, b);
+            let reused = span.and(*occ);
+            if reused.is_zero() {
+                continue; // a crossing move reuses (and so connects via) >= 1 cell
+            }
+            // No two reused cells in-line adjacent (no swallowed collinear word).
+            let rbits = reused.bits(); // sorted ascending
+            if rbits.windows(2).any(|q| q[1] - q[0] == step) {
+                continue;
+            }
+            // No new cell may touch occupancy outside the span (perpendicular
+            // brush ⇒ incidental cross-word).
+            if !new.dilate().and_not(span).and(*occ).is_zero() {
+                continue;
+            }
+            out.push(new);
+        }
+    }
+    out
+}
+
 /// All contiguous K-run openers through the centre, both orientations. The
 /// engine canonicalises and dedups these down to the inequivalent few.
 pub fn generate_openers(p: &Params) -> Vec<Bb> {

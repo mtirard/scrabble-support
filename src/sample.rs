@@ -7,8 +7,23 @@ use std::collections::HashMap;
 
 use crate::bitboard::Bb;
 use crate::canon::canonical;
-use crate::movegen::{generate_clean_moves, generate_moves, generate_openers};
+use crate::movegen::{
+    generate_clean_moves, generate_crossing_moves, generate_moves, generate_openers,
+};
 use crate::params::Params;
+
+/// Which support family the playout draws moves from.
+///   * `Tree` — clean crossing-tree (one overlap per play, length `K+1`).
+///   * `Crossing` — clean multi-overlap crossings, any length `>= K+1`; still no
+///     incidental adjacency, so it still converts to a topology.
+///   * `Geometric` — the unrestricted legal family (may form incidental words;
+///     does not convert to a dictionary topology).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Family {
+    Tree,
+    Crossing,
+    Geometric,
+}
 
 /// Tiny deterministic PRNG (xorshift64) — reproducible from a seed, no deps.
 pub struct Rng(u64);
@@ -87,7 +102,7 @@ fn descend(
     budget: &mut u64,
     deepest: &mut usize,
     bias: Bias,
-    clean: bool,
+    family: Family,
     path: &mut Vec<Bb>,
 ) -> bool {
     if depth > *deepest {
@@ -101,16 +116,16 @@ fn descend(
     }
     *budget -= 1;
 
-    let mut moves = if clean {
-        generate_clean_moves(p, board)
-    } else {
-        generate_moves(p, board)
+    let mut moves = match family {
+        Family::Tree => generate_clean_moves(p, board),
+        Family::Crossing => generate_crossing_moves(p, board),
+        Family::Geometric => generate_moves(p, board),
     };
     order_moves(&mut moves, board, bias, rng);
     for new in moves {
         let child = board.or(new);
         path.push(new);
-        if descend(p, &child, depth + 1, rng, budget, deepest, bias, clean, path) {
+        if descend(p, &child, depth + 1, rng, budget, deepest, bias, family, path) {
             return true;
         }
         path.pop();
@@ -125,7 +140,7 @@ pub fn sample(
     seed: u64,
     max_attempts: u64,
     bias: Bias,
-    clean: bool,
+    family: Family,
 ) -> SampleReport {
     let mut rng = Rng::new(seed);
     let openers = generate_openers(p);
@@ -140,7 +155,7 @@ pub fn sample(
         // Budget per attempt grows generously with m; restart on exhaustion.
         let mut budget = 200_000u64;
         let mut path = vec![opener];
-        if descend(p, &opener, 1, &mut rng, &mut budget, &mut deepest, bias, clean, &mut path) {
+        if descend(p, &opener, 1, &mut rng, &mut budget, &mut deepest, bias, family, &mut path) {
             let support = path.iter().fold(Bb::ZERO, |acc, b| acc.or(*b));
             found
                 .entry(canonical(p, &support))

@@ -8,7 +8,7 @@ use scrabble_support::engine_a::enumerate;
 use scrabble_support::params::Params;
 use scrabble_support::premium::Premiums;
 use scrabble_support::render::{render, render_order};
-use scrabble_support::sample::{sample, Bias};
+use scrabble_support::sample::{sample, Bias, Family};
 use scrabble_support::score::features;
 use scrabble_support::witness::is_reachable;
 
@@ -72,12 +72,18 @@ fn main() {
             Bias::Uniform
         };
         let emit = args.iter().any(|a| a == "--emit");
-        let clean = args.iter().any(|a| a == "--clean");
+        let family = if args.iter().any(|a| a == "--clean") {
+            Family::Tree
+        } else if args.iter().any(|a| a == "--crossing") {
+            Family::Crossing
+        } else {
+            Family::Geometric
+        };
         let realise = args.iter().any(|a| a == "--realise");
         let dict = flag_val(&args, "--dict")
             .cloned()
             .unwrap_or_else(|| "/Users/mtirard/Developer/scrabble/CSW21.txt".to_string());
-        run_sampler(&p, n_samples, seed, max_attempts, bias, clean, emit, realise, &dict);
+        run_sampler(&p, n_samples, seed, max_attempts, bias, family, emit, realise, &dict);
         return;
     }
 
@@ -132,7 +138,7 @@ fn run_sampler(
     seed: u64,
     max_attempts: u64,
     bias: Bias,
-    clean: bool,
+    family: Family,
     emit: bool,
     realise: bool,
     dict: &str,
@@ -143,6 +149,8 @@ fn run_sampler(
         Bias::Sparse => "sparse",
         Bias::Dense => "dense",
     };
+    // Tree and Crossing convert to a dictionary topology; Geometric does not.
+    let converts = family != Family::Geometric;
     println!(
         "sampling up to {} full supports  (N={} K={} m={}, seed={}, bias={}, mode={})",
         n_samples,
@@ -151,10 +159,14 @@ fn run_sampler(
         p.m,
         seed,
         bias_name,
-        if clean { "clean-tree" } else { "any" }
+        match family {
+            Family::Tree => "clean-tree",
+            Family::Crossing => "crossing",
+            Family::Geometric => "any",
+        }
     );
     let start = std::time::Instant::now();
-    let report = sample(p, n_samples, seed, max_attempts, bias, clean);
+    let report = sample(p, n_samples, seed, max_attempts, bias, family);
     let elapsed = start.elapsed();
 
     println!(
@@ -218,12 +230,12 @@ fn run_sampler(
     }
 
     if emit {
-        emit_files(p, &prem, &scored, clean);
+        emit_files(p, &prem, &scored, converts);
     }
 
     if realise {
-        if !clean {
-            eprintln!("--realise needs --clean (only clean crossing-tree supports convert to a topology)");
+        if !converts {
+            eprintln!("--realise needs --clean or --crossing (only these convert to a topology)");
             return;
         }
         realise_top(p, scored.first().map(|(_, pl)| *pl), dict);
@@ -287,7 +299,7 @@ fn emit_files(
     p: &Params,
     prem: &scrabble_support::premium::Premiums,
     scored: &[(scrabble_support::score::Features, &scrabble_support::sample::Played)],
-    clean: bool,
+    converts: bool,
 ) {
     let dir = std::path::Path::new("build/supports");
     if let Err(e) = std::fs::create_dir_all(dir) {
@@ -317,8 +329,8 @@ fn emit_files(
         if let Err(e) = std::fs::write(&path, s) {
             eprintln!("could not write {}: {e}", path.display());
         }
-        // For clean-tree supports also emit the filler-ready topology JSON.
-        if clean {
+        // For convertible supports also emit the filler-ready topology JSON.
+        if converts {
             let topo = scrabble_support::topology::Topology::from_played(p, pl);
             let jpath = dir.join(format!("support_{:02}.json", i + 1));
             if let Err(e) = std::fs::write(&jpath, topo.to_json()) {

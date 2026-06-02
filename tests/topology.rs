@@ -5,7 +5,7 @@
 
 use scrabble_support::bitboard::Bb;
 use scrabble_support::params::Params;
-use scrabble_support::sample::Played;
+use scrabble_support::sample::{sample, Bias, Family, Played};
 use scrabble_support::topology::Topology;
 
 fn block(cells: &[(usize, usize)]) -> Bb {
@@ -48,4 +48,43 @@ fn converter_records_every_overlap_of_a_weaving_word() {
         .collect();
     got.sort();
     assert_eq!(got, vec![(2, 2, 4), (4, 3, 4)]);
+}
+
+#[test]
+fn crossing_sampler_reaches_a_full_support_that_converts() {
+    let p = Params::standard();
+    // The crossing family is a superset of the clean tree, so a full 98-cell
+    // support is at least as reachable. Seed/attempts mirror the clean test.
+    let report = sample(&p, 1, 7, 2000, Bias::Sparse, Family::Crossing);
+    assert!(
+        !report.supports.is_empty(),
+        "crossing sampler reaches a full support (deepest {}/{})",
+        report.deepest,
+        p.m
+    );
+
+    for played in &report.supports {
+        assert_eq!(played.support.popcount(), 98, "perfect 98-cell support");
+        assert!(p.is_connected_centred(&played.support));
+
+        // Conversion must not trip the contiguity / crossing invariants.
+        let topo = Topology::from_played(&p, played);
+        assert_eq!(topo.turns.len(), p.m);
+
+        let mut edges = 0usize;
+        for t in &topo.turns {
+            if t.id == 1 {
+                assert!(t.word.overlaps.is_empty(), "opener reuses nothing");
+            } else {
+                assert!(!t.word.overlaps.is_empty(), "a later play crosses earlier");
+                for o in &t.word.overlaps {
+                    assert!(o.cross_turn < t.id, "crossing a strictly earlier play");
+                }
+            }
+            edges += t.word.overlaps.len();
+        }
+        // A spanning structure over m plays needs >= m-1 crossings; the wider
+        // family may add more (cycles / multi-overlap).
+        assert!(edges >= p.m - 1, "at least a spanning tree's worth of crossings");
+    }
 }

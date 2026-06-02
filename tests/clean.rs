@@ -8,9 +8,9 @@
 use std::collections::HashSet;
 
 use scrabble_support::bitboard::Bb;
-use scrabble_support::movegen::{generate_clean_moves, generate_openers};
+use scrabble_support::movegen::{generate_clean_moves, generate_crossing_moves, generate_openers};
 use scrabble_support::params::Params;
-use scrabble_support::sample::{sample, Bias};
+use scrabble_support::sample::{sample, Bias, Family};
 use scrabble_support::topology::{Topology, Turn};
 
 /// Every clean move touches the existing structure at *exactly one* cell, and
@@ -70,6 +70,43 @@ fn clean_moves_reject_incidental_adjacency() {
     assert!(!parallel_brush, "a parallel brushing play is not clean");
 }
 
+/// The crossing generator admits a word that crosses *several* earlier
+/// perpendicular words at once — something `generate_clean_moves` (capped at one
+/// overlap) rejects. Two verticals drop from a horizontal opener; a weave on the
+/// row below threads between them, reusing one cell of each.
+#[test]
+fn crossing_moves_admit_a_multi_overlap_weave() {
+    let p = Params::new(11, 3, 4);
+    let mut occ = Bb::ZERO;
+    for &(r, c) in &[
+        (5, 4), (5, 5), (5, 6), // opener
+        (6, 4), (7, 4), (8, 4), // vertical col 4
+        (6, 6), (7, 6), (8, 6), // vertical col 6
+    ] {
+        occ.set(r, c);
+    }
+    // The weave: new tiles at (8,3),(8,5),(8,7), reusing (8,4) and (8,6).
+    let mut weave = Bb::ZERO;
+    for &(r, c) in &[(8, 3), (8, 5), (8, 7)] {
+        weave.set(r, c);
+    }
+
+    let crossing = generate_crossing_moves(&p, &occ);
+    assert!(
+        crossing.iter().any(|m| *m == weave),
+        "the crossing generator finds the two-overlap weave"
+    );
+    assert!(
+        !generate_clean_moves(&p, &occ).iter().any(|m| *m == weave),
+        "the single-overlap clean generator cannot"
+    );
+    // Every crossing move places exactly K new cells and touches the structure.
+    for m in &crossing {
+        assert_eq!(m.popcount() as usize, p.k, "K new tiles");
+        assert!(!m.dilate().and(occ).is_zero(), "connected to the structure");
+    }
+}
+
 /// Word cells of a turn, recomputed from (direction, origin, length) alone —
 /// independent of the converter's internals.
 fn word_cells(t: &Turn) -> Vec<(usize, usize)> {
@@ -89,7 +126,7 @@ fn clean_support_converts_to_a_crossing_tree() {
     // Clean sampler should reach a full 14-bingo support. (Seed/cap kept small:
     // clean-tree playouts are far harder to complete than dense ones, so this
     // uses a seed known to converge quickly.)
-    let report = sample(&p, 1, 7, 1000, Bias::Sparse, true);
+    let report = sample(&p, 1, 7, 1000, Bias::Sparse, Family::Tree);
     assert!(
         !report.supports.is_empty(),
         "clean sampler reaches full supports (deepest {}/{})",
