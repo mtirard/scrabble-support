@@ -59,15 +59,20 @@ moves are around it and **point the same way**:
   stacking.
 
 `cyclomatic` stays negative in the full standardised fit (std coef −0.27,
-p≈2e-6): crossing cycles hurt achievable score — the one signal stable across
-greedy, the maxed target, *and* both the tax and achievable framings.
+p≈2e-6). **⚠ Retracted by `0005`:** this is a collinearity artifact, not signal.
+In the clean crossing family `cyclomatic = total_reuse − m + 1` *exactly* and
+`total_reuse` is an exact affine function of `(m, word_len_sum)`, so cyclomatic
+lies in the size span and its size-residual correlation is exactly 0. The −0.27
+came from a rank-deficient fit. This family **cannot** vary cyclomatic at fixed
+size, so it cannot identify a cycle effect at all.
 
 ## Outer-loop guidance (unchanged in direction, sharper in emphasis)
 
 Chase **word-multiplier premium squares** — `max_word_mult` first, then **TW**
-hits (`tw`); word-premiums beat letter-premiums (`tl` negative, now more so);
-**avoid crossing cycles** (`cyclomatic` negative). De-emphasise raw stacking /
-`dw` relative to what greedy's signal suggested.
+hits (`tw`); word-premiums beat letter-premiums (`tl` negative, now more so).
+De-emphasise raw stacking / `dw` relative to what greedy's signal suggested.
+(The earlier "avoid crossing cycles" bullet is **retracted** — see the `cyclomatic`
+note above and `0005`: it was never identifiable from this family.)
 
 ## Caveats / next steps
 
