@@ -6,6 +6,7 @@ pub mod bitboard;
 pub mod canon;
 pub mod engine_a;
 pub mod fill;
+pub mod harness;
 pub mod legality;
 pub mod movegen;
 pub mod params;

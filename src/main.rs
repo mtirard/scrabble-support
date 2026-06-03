@@ -23,7 +23,8 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
 
     // Flags that take a following value.
-    const VALUE_FLAGS: &[&str] = &["--max-depth", "--samples", "--seed", "--max-attempts", "--dict"];
+    const VALUE_FLAGS: &[&str] =
+        &["--max-depth", "--samples", "--seed", "--max-attempts", "--dict", "--dataset", "--max-steps"];
     let mut positional: Vec<&String> = Vec::new();
     let mut skip_next = false;
     for a in args.iter() {
@@ -84,7 +85,13 @@ fn main() {
         let dict = flag_val(&args, "--dict")
             .cloned()
             .unwrap_or_else(|| "/Users/mtirard/Developer/scrabble/CSW21.txt".to_string());
-        run_sampler(&p, n_samples, seed, max_attempts, bias, family, emit, realise, &dict);
+        let dataset = flag_val(&args, "--dataset").cloned();
+        let max_steps = flag_val(&args, "--max-steps")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(1_000_000);
+        run_sampler(
+            &p, n_samples, seed, max_attempts, bias, family, emit, realise, &dict, dataset, max_steps,
+        );
         return;
     }
 
@@ -143,6 +150,8 @@ fn run_sampler(
     emit: bool,
     realise: bool,
     dict: &str,
+    dataset: Option<String>,
+    max_steps: usize,
 ) {
     let prem = Premiums::for_board(p.n);
     let bias_name = match bias {
@@ -201,7 +210,7 @@ fn run_sampler(
             (upper_bound(&prem, &topo), features(&prem, &topo), pl)
         })
         .collect();
-    scored.sort_by(|a, b| b.0.cmp(&a.0));
+    scored.sort_by_key(|x| std::cmp::Reverse(x.0));
 
     // Full-sample feature spread: is the generator covering a wide range, or
     // clustering on one kind of shape?
@@ -249,6 +258,45 @@ fn run_sampler(
 
     if emit {
         emit_files(p, &prem, &scored);
+    }
+
+    if let Some(path) = dataset {
+        use scrabble_support::harness::{dataset_json, record_for};
+        use scrabble_support::words::WordList;
+        // The crossing family has variable word lengths (K .. N); load them all.
+        let lengths: Vec<usize> = (p.k..=p.n).collect();
+        let words = match WordList::load(dict, &lengths) {
+            Ok(w) => w,
+            Err(e) => {
+                eprintln!("could not load dictionary {dict}: {e}");
+                return;
+            }
+        };
+        println!(
+            "\nbuilding dataset over {} supports (max_steps={}) ...",
+            report.supports.len(),
+            max_steps
+        );
+        let start = std::time::Instant::now();
+        let records: Vec<_> = report
+            .supports
+            .iter()
+            .enumerate()
+            .map(|(i, pl)| record_for(seed, i, p, &prem, pl, &words, max_steps))
+            .collect();
+        let count = |label: &str| records.iter().filter(|r| r.label == label).count();
+        match std::fs::write(&path, dataset_json(&records)) {
+            Ok(()) => println!(
+                "wrote {} records to {} ({:.2?}) — {} realized, {} exhausted, {} budget-hit",
+                records.len(),
+                path,
+                start.elapsed(),
+                count("Realized"),
+                count("Exhausted"),
+                count("BudgetHit"),
+            ),
+            Err(e) => eprintln!("could not write {path}: {e}"),
+        }
     }
 
     if realise {
