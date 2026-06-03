@@ -136,6 +136,28 @@ fn capped_pools(
         .collect()
 }
 
+/// The best *true* (post-blank) score among greedy's fill and a capped-clingo
+/// `#maximize` fill, with greedy's words unioned into the capped pool. This is the
+/// harness's **achievable target** (ADR-0005, `0003`): a multiplier-aware score
+/// that removes greedy's ~15% feasibility-first bias.
+///
+/// Clingo optimises the *blank-free* score, so its winning fill can rescore
+/// *below* greedy once blanks subtract (see [`Exact::Feasible`]); we therefore
+/// clamp from below by greedy. Both fills are valid realisations, so their max is
+/// a genuinely achievable score — never an optimistic upper bound.
+pub fn best_achievable(
+    topo: &Topology,
+    prem: &Premiums,
+    full_pools: &[Vec<String>],
+    greedy_words: &[String],
+    greedy_score: u32,
+    cap: usize,
+) -> u32 {
+    let pools = capped_pools(topo, prem, full_pools, cap, greedy_words);
+    let clingo = solve(topo, prem, &pools).map_or(0, |f| f.score);
+    greedy_score.max(clingo)
+}
+
 /// The blank-free score of a fill (`words` in turn order) — the value clingo's
 /// `#maximize` actually optimises, and an upper bound on the true (post-blank)
 /// score.

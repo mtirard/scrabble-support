@@ -282,16 +282,17 @@ fn run_sampler(
             }
         };
         println!(
-            "\nbuilding dataset over {} supports (max_steps={}) ...",
+            "\nbuilding dataset over {} supports (max_steps={}, cap={}) ...",
             report.supports.len(),
-            max_steps
+            max_steps,
+            cap
         );
         let start = std::time::Instant::now();
         let records: Vec<_> = report
             .supports
             .iter()
             .enumerate()
-            .map(|(i, pl)| record_for(seed, i, p, &prem, pl, &words, max_steps))
+            .map(|(i, pl)| record_for(seed, i, p, &prem, pl, &words, max_steps, cap))
             .collect();
         let count = |label: &str| records.iter().filter(|r| r.label == label).count();
         match std::fs::write(&path, dataset_json(&records)) {

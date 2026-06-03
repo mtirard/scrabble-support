@@ -35,7 +35,7 @@ fn centre_cross() -> Topology {
     }
 }
 
-fn record(label: &'static str, score: Option<u32>) -> Record {
+fn record(label: &'static str, score: Option<u32>, best_score: Option<u32>) -> Record {
     let topo = centre_cross();
     let prem = Premiums::standard();
     Record {
@@ -46,6 +46,7 @@ fn record(label: &'static str, score: Option<u32>) -> Record {
         topo,
         label,
         score,
+        best_score,
         effort: Effort { steps: 2, backtracks: 0, deepest_dead_end: 0, restarts: 0, wall_ns: 5 },
         raw_pool_sizes: vec![100, 50],
     }
@@ -53,11 +54,13 @@ fn record(label: &'static str, score: Option<u32>) -> Record {
 
 #[test]
 fn to_json_carries_targets_and_substrate() {
-    let json = record("Realized", Some(114)).to_json();
-    // Targets: ceiling, label, achieved score, and the lexical tax (166 − 114).
+    // Greedy score 114, clingo-maxed achievable 130 — distinct fields.
+    let json = record("Realized", Some(114), Some(130)).to_json();
+    // Targets: ceiling, label, greedy score, achievable target, and the lexical tax.
     assert!(json.contains("\"upper_bound\": 166"), "{json}");
     assert!(json.contains("\"label\": \"Realized\""));
     assert!(json.contains("\"score\": 114"));
+    assert!(json.contains("\"best_score\": 130"), "{json}");
     assert!(json.contains("\"lexical_tax\": 52"));
     // Covariates and the static dictionary-aware pool sizes.
     assert!(json.contains("\"steps\": 2"));
@@ -71,9 +74,10 @@ fn to_json_carries_targets_and_substrate() {
 
 #[test]
 fn unrealized_record_emits_null_score_and_tax() {
-    let json = record("Exhausted", None).to_json();
+    let json = record("Exhausted", None, None).to_json();
     assert!(json.contains("\"label\": \"Exhausted\""));
     assert!(json.contains("\"score\": null"));
+    assert!(json.contains("\"best_score\": null"), "{json}");
     assert!(json.contains("\"lexical_tax\": null"));
 }
 
@@ -97,17 +101,20 @@ fn record_for_runs_the_full_pipeline() {
 
     // Tiny dictionary: only AB realises the opener so the vertical can cross 'A'.
     let words = WordList::from_lines(["AB", "XY", "CAT", "DAB"], &[2, 3]);
-    let rec = record_for(7, 0, &p, &prem, &played, &words, 1000);
+    let rec = record_for(7, 0, &p, &prem, &played, &words, 1000, 300);
 
     assert_eq!(rec.label, "Realized");
     assert_eq!(rec.score, Some(114), "AB + DAB, same as the solve reference");
     assert_eq!(rec.lexical_tax(), Some(rec.upper_bound - 114));
     assert_eq!(rec.raw_pool_sizes, vec![2, 2], "two words of each length");
+    // The achievable target is the clingo-maxed fill, never below greedy.
+    let best = rec.best_score.expect("realized → achievable target");
+    assert!(best >= 114, "achievable {best} must not undercut greedy 114");
 }
 
 #[test]
 fn dataset_json_wraps_records_in_an_array() {
-    let recs = vec![record("Realized", Some(114)), record("Exhausted", None)];
+    let recs = vec![record("Realized", Some(114), Some(130)), record("Exhausted", None, None)];
     let json = dataset_json(&recs);
     assert!(json.starts_with("[\n"));
     assert!(json.trim_end().ends_with("]"));

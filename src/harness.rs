@@ -11,6 +11,7 @@
 //! Output is a JSON array (WL `Import[…,"JSON"]`-ready); the serialiser is
 //! hand-rolled to keep the crate dependency-free, like `topology::to_json`.
 
+use crate::calibrate::best_achievable;
 use crate::fill::word_cells;
 use crate::params::Params;
 use crate::premium::Premiums;
@@ -29,8 +30,12 @@ pub struct Record {
     pub upper_bound: u32,
     /// "Realized" | "Exhausted" | "BudgetHit".
     pub label: &'static str,
-    /// Achieved score (Realized only).
+    /// Greedy's achieved score (Realized only) — feasibility-first, ~15% low.
     pub score: Option<u32>,
+    /// The multiplier-aware **achievable target** (Realized only): the best true
+    /// post-blank score among greedy and a capped-clingo `#maximize` fill. Always
+    /// ≥ `score`. This is the primary regression target (ADR-0005, `0003`).
+    pub best_score: Option<u32>,
     pub effort: Effort,
     /// |CSW21 words| of each turn's length, in turn order (the static, solver-
     /// independent dictionary-aware bottleneck signal — ADR-0005 Appendix A.F).
@@ -109,12 +114,13 @@ impl Record {
     pub fn to_json(&self) -> String {
         let e = &self.effort;
         let score = self.score.map_or("null".to_string(), |s| s.to_string());
+        let best = self.best_score.map_or("null".to_string(), |s| s.to_string());
         let tax = self.lexical_tax().map_or("null".to_string(), |t| t.to_string());
         format!(
             "{{\n  \"seed\": {}, \"index\": {}, \
              \"params\": {{\"n\": {}, \"k\": {}, \"m\": {}}},\n  \
              \"features\": {},\n  \
-             \"upper_bound\": {}, \"label\": \"{}\", \"score\": {}, \"lexical_tax\": {},\n  \
+             \"upper_bound\": {}, \"label\": \"{}\", \"score\": {}, \"best_score\": {}, \"lexical_tax\": {},\n  \
              \"effort\": {{\"steps\": {}, \"backtracks\": {}, \"deepest_dead_end\": {}, \"restarts\": {}, \"wall_ns\": {}}},\n  \
              \"substrate\": {{\n    \
              \"raw_pool_sizes\": {},\n    \
@@ -124,7 +130,7 @@ impl Record {
             self.seed, self.index,
             self.topo.n, self.topo.k, self.topo.m,
             features_json(&self.features),
-            self.upper_bound, self.label, score, tax,
+            self.upper_bound, self.label, score, best, tax,
             e.steps, e.backtracks, e.deepest_dead_end, e.restarts, e.wall_ns,
             jarr(&self.raw_pool_sizes, |s| s.to_string()),
             edges_json(&self.topo),
@@ -134,7 +140,10 @@ impl Record {
     }
 }
 
-/// Build one record for a sampled support against the loaded dictionary.
+/// Build one record for a sampled support against the loaded dictionary. `cap`
+/// bounds each turn's pool for the capped-clingo `#maximize` that produces
+/// `best_score` (the achievable target); see [`calibrate::best_achievable`].
+#[allow(clippy::too_many_arguments)]
 pub fn record_for(
     seed: u64,
     index: usize,
@@ -143,6 +152,7 @@ pub fn record_for(
     played: &Played,
     words: &WordList,
     max_steps: usize,
+    cap: usize,
 ) -> Record {
     let topo = Topology::from_played(p, played);
     let f = features(prem, &topo);
@@ -156,10 +166,17 @@ pub fn record_for(
     let raw_pool_sizes: Vec<usize> = pools.iter().map(Vec::len).collect();
 
     let r = realise_greedy(&topo, prem, &pools, max_steps);
-    let (label, score) = match &r.outcome {
-        Outcome::Realized(fill) => ("Realized", Some(fill.score)),
-        Outcome::Exhausted => ("Exhausted", None),
-        Outcome::BudgetHit => ("BudgetHit", None),
+    // `best_score` only applies where greedy proved feasibility (Realized); the
+    // capped-clingo optimise then refines greedy's fill upward. On Exhausted /
+    // BudgetHit there is no fill to refine — leave it null (those rows are
+    // censored targets, modelled by label, not score).
+    let (label, score, best_score) = match &r.outcome {
+        Outcome::Realized(fill) => {
+            let best = best_achievable(&topo, prem, &pools, &fill.words, fill.score, cap);
+            ("Realized", Some(fill.score), Some(best))
+        }
+        Outcome::Exhausted => ("Exhausted", None, None),
+        Outcome::BudgetHit => ("BudgetHit", None, None),
     };
 
     Record {
@@ -170,6 +187,7 @@ pub fn record_for(
         upper_bound: ub,
         label,
         score,
+        best_score,
         effort: r.effort,
         raw_pool_sizes,
     }
@@ -185,6 +203,7 @@ pub fn run(
     bias: Bias,
     family: Family,
     max_steps: usize,
+    cap: usize,
     words: &WordList,
 ) -> Vec<Record> {
     assert!(family != Family::Geometric, "the harness needs a convertible family");
@@ -194,7 +213,7 @@ pub fn run(
         .supports
         .iter()
         .enumerate()
-        .map(|(i, pl)| record_for(seed, i, p, &prem, pl, words, max_steps))
+        .map(|(i, pl)| record_for(seed, i, p, &prem, pl, words, max_steps, cap))
         .collect()
 }
 

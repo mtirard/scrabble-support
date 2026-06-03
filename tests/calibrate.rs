@@ -8,7 +8,9 @@
 //! These tests pin the classification arithmetic on hand-built comparisons and
 //! run the clingo-backed `calibrate_one` on tiny topologies whose answer is known.
 
-use scrabble_support::calibrate::{calibrate_one, CalOpts, Comparison, Exact, Greedy, Report};
+use scrabble_support::calibrate::{
+    best_achievable, calibrate_one, CalOpts, Comparison, Exact, Greedy, Report,
+};
 use scrabble_support::premium::Premiums;
 use scrabble_support::topology::{Overlap, Topology, Turn, Word};
 
@@ -122,6 +124,33 @@ fn unsatisfiable_tiny_is_a_true_negative_not_false_unsat() {
     assert_eq!(c.greedy, Greedy::Exhausted);
     assert_eq!(c.exact, Exact::Infeasible, "complete clingo search agrees: no fill");
     assert!(!c.false_unsat());
+}
+
+/// The achievable target is the best *true* (post-blank) score among greedy and a
+/// capped-clingo fill, and is clamped from below by greedy: clingo maximises the
+/// *blank-free* score, so its winner can rescore below greedy after blanks — the
+/// max must absorb that. Here greedy scores 114 (DAB); the target must be ≥ 114.
+#[test]
+fn best_achievable_never_undercuts_greedy() {
+    let prem = Premiums::standard();
+    let topo = centre_cross();
+    let full = vec![pool(&["AB", "XY"]), pool(&["CAT", "DAB"])];
+    // Greedy's words for the centre cross (AB opener, DAB crossing) at score 114.
+    let greedy_words = pool(&["AB", "DAB"]);
+    let best = best_achievable(&topo, &prem, &full, &greedy_words, 114, 300);
+    assert!(best >= 114, "achievable {best} must not undercut greedy 114");
+}
+
+/// A tiny cap that would drop greedy's own opener is harmless: greedy's words are
+/// unioned into the capped pool, so the achievable target stays ≥ greedy.
+#[test]
+fn best_achievable_unions_greedy_words_under_a_tiny_cap() {
+    let prem = Premiums::standard();
+    let topo = centre_cross();
+    let full = vec![pool(&["AB", "XY"]), pool(&["CAT", "DAB"])];
+    let greedy_words = pool(&["AB", "DAB"]);
+    let best = best_achievable(&topo, &prem, &full, &greedy_words, 114, 1);
+    assert!(best >= 114, "union of greedy's words must keep the target ≥ 114 (was {best})");
 }
 
 /// The optimum the exact oracle reports must never fall below greedy's own fill:
