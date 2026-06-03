@@ -7,9 +7,12 @@
    separate the supports greedy realises from the ones it budget-hits — the seed
    for a realizability predictor / search heuristic.
 
-   Regenerate (greedy-only, no clingo — best_score omitted):
+   Regenerate (greedy-only, no clingo — best_score omitted). NB: these are the
+   *tree-order* baseline rates; fail-first is the default realiser since 0007, so
+   set REALISE_ORDER=tree to reproduce them (without it you get the higher 0007
+   fail-first rates):
      for m in 12 13 14; do
-       supports 15 7 $m --crossing --sparse --samples 24 --seed $((m*7+3)) \
+       REALISE_ORDER=tree supports 15 7 $m --crossing --sparse --samples 24 --seed $((m*7+3)) \
          --max-attempts 500000 --dataset build/realizability/rate_m${m}.json \
          --max-steps 300000
      done

@@ -103,3 +103,17 @@ step budget. But the hard-letters-first ordering converts the search from
 intractable thrashing into a near-immediate success on realizable topologies.
 
 CLI: `supports 15 7 14 --samples 1 --clean --sparse --seed S --realise [--dict PATH]`.
+
+## Amendment (research/0007): most-constrained-variable visitation order
+
+The Decision above commits turns in **tree/id order**. research/0006 showed the
+realiser censors as the bag saturates (m≥12) and that the binding constraints are
+*long words* and *crossing hubs* — orthogonal to the value-ordering's tile-value
+axis. research/0007 therefore adds a **variable** (which-turn-to-branch-on) lever:
+`fail_first_order` is a dependency-respecting topological order taking the most
+constrained ready turn first (longest word, then most overlaps). It is now the
+**default** (`REALISE_ORDER=tree` restores the old order), lifting the realization
+rate 29%→42% over m=12–14 (+10 supports, −1 regression of 72) with *no* change to
+achieved scores at m≤8 (where the search never backtracks, the fill is order-
+invariant). Hardest-first value ordering is unchanged; the two orderings compose.
+

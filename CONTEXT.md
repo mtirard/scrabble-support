@@ -93,10 +93,20 @@ carrying a real Scrabble score. Produced by `solve::realise_greedy` (ADR-0003).
 _Avoid_: "solution" (ambiguous with the geometric enumeration).
 
 **Hardest-first** (the bag-balance heuristic):
-Realisation strategy (ADR-0003): the 98 new tiles must nearly *anagram the whole
-bag*, so the search spends the awkward letters (high tile-value: J/Q/X/Z/K…)
-*early*, keeping the remaining bag balanced and avoiding a stranded bad-letter
-remainder at the tail. The opposite of score-maximising, which strands them.
+The realiser's *value* ordering (ADR-0003): the 98 new tiles must nearly *anagram
+the whole bag*, so within a turn the search tries the awkward letters (high tile-
+value: J/Q/X/Z/K…) *early*, keeping the remaining bag balanced and avoiding a
+stranded bad-letter remainder at the tail. The opposite of score-maximising, which
+strands them. Distinct from **Fail-first**, the *variable* ordering.
+
+**Fail-first** (most-constrained-variable ordering):
+The realiser's *variable* ordering — which turn to branch on next (research/0007,
+ADR-0003 amendment; the default since). Among turns whose overlap parents are all
+committed, branch on the most constrained — *longest word, then most overlaps* (the
+domain-shrinking features research/0006 found bind realizability) — so dead ends
+surface before the easy, high-freedom turns are spent. Tree/id order does the
+reverse (unconstrained opener first); fail-first lifts the m=12–14 realization rate
+29%→42%. Orthogonal to and composes with **Hardest-first** (value ordering).
 
 **Good support**:
 A support predicted to admit a high-scoring **Realisation**. Direction sharpened (ADR-0005):

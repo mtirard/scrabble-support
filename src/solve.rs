@@ -623,6 +623,61 @@ fn pin_pool(turn: &Turn, words: &[String], pools: &[Vec<String>]) -> Vec<String>
         .collect()
 }
 
+/// A static, dependency-respecting *fail-first* visitation order (turn indices).
+/// Every turn appears after all of its overlap parents (so `pin_pool` always sees
+/// committed parents); among the turns whose parents are all already placed, the
+/// most constrained one — longest word, then most overlaps, then lowest index —
+/// is taken first. This is most-constrained-variable / fail-first variable
+/// ordering: research/0006 found the binding constraints are *long words* and
+/// *crossing hubs*, so committing those early surfaces dead ends before the easy,
+/// high-freedom turns are spent — the opposite of tree/id order, which commits
+/// the unconstrained opener first and only reaches the hard turns deep in the DFS.
+fn fail_first_order(topo: &Topology) -> Vec<usize> {
+    let n = topo.turns.len();
+    // Unplaced-parent count per turn and the children each turn unlocks. Overlaps
+    // point to earlier turns by id, but this tracks the dependency explicitly and
+    // does not rely on that.
+    let mut remaining = vec![0usize; n];
+    let mut children: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for (i, turn) in topo.turns.iter().enumerate() {
+        let mut parents: Vec<usize> =
+            turn.word.overlaps.iter().map(|o| o.cross_turn - 1).collect();
+        parents.sort_unstable();
+        parents.dedup();
+        remaining[i] = parents.len();
+        for p in parents {
+            children[p].push(i);
+        }
+    }
+
+    // Constrainedness key: longer word + more overlaps = smaller surviving domain.
+    let key = |i: usize| {
+        let w = &topo.turns[i].word;
+        (w.length, w.overlaps.len())
+    };
+
+    let mut order = Vec::with_capacity(n);
+    let mut ready: Vec<usize> = (0..n).filter(|&i| remaining[i] == 0).collect();
+    while order.len() < n {
+        // Most constrained ready turn; tie-break on lowest index for determinism.
+        let pos = ready
+            .iter()
+            .enumerate()
+            .max_by(|&(_, &a), &(_, &b)| key(a).cmp(&key(b)).then(b.cmp(&a)))
+            .map(|(pos, _)| pos)
+            .expect("a connected topology has a ready turn until all are placed");
+        let i = ready.swap_remove(pos);
+        order.push(i);
+        for &c in &children[i] {
+            remaining[c] -= 1;
+            if remaining[c] == 0 {
+                ready.push(c);
+            }
+        }
+    }
+    order
+}
+
 /// Bag-feasible candidate indices of `pinned`, ordered hardest-first (then by
 /// score, as a quality tie-break among equally-balancing words).
 fn feasible_ordered(
@@ -670,11 +725,12 @@ fn commit_word(
     (blanks, nrem, nbudget)
 }
 
-/// Realise a topology with a bag-tracking greedy DFS: turns in tree order, each
-/// pinned by its committed parent; at every turn try bag-feasible words
-/// *hardest-first* (spending awkward letters early to keep the remaining bag
-/// balanced), backtracking to the next-best on a dead end. `max_steps` bounds
-/// the total commits+backtracks.
+/// Realise a topology with a bag-tracking greedy DFS: turns in a
+/// most-constrained-first visitation order (see [`fail_first_order`]; the
+/// `REALISE_ORDER` knob below), each pinned by its committed parents; at every
+/// turn try bag-feasible words *hardest-first* (spending awkward letters early to
+/// keep the remaining bag balanced), backtracking to the next-best on a dead end.
+/// `max_steps` bounds the total commits+backtracks.
 ///
 /// Returns a [`Realization`]: the honest label ([`Outcome`]) — distinguishing a
 /// completed search that found no fill (`Exhausted`, a true negative) from the
@@ -689,6 +745,31 @@ pub fn realise_greedy(
     prem: &Premiums,
     pools: &[Vec<String>],
     max_steps: usize,
+) -> Realization {
+    // Variable (turn) visitation order. The default is most-constrained-variable
+    // ordering (see [`fail_first_order`]): research/0007 found it a clear net win
+    // on the realization rate (only a single regressed support across 72) and
+    // *score-invariant* at the m≤8 where everything realizes without backtracking,
+    // so it costs the achievable predictor nothing. `REALISE_ORDER=tree` restores
+    // the old tree/id order (the `0006` baseline) for A/B reproduction.
+    let order: Vec<usize> = if std::env::var("REALISE_ORDER").as_deref() == Ok("tree") {
+        (0..topo.turns.len()).collect()
+    } else {
+        fail_first_order(topo)
+    };
+    realise_greedy_ordered(topo, prem, pools, max_steps, &order)
+}
+
+/// The greedy bag-tracking DFS over a fixed turn-visitation `order` (turn indices;
+/// must be a valid topological order of the crossing graph so every turn's parents
+/// are committed before it). See [`realise_greedy`] for the public entry and the
+/// ordering knob.
+fn realise_greedy_ordered(
+    topo: &Topology,
+    prem: &Premiums,
+    pools: &[Vec<String>],
+    max_steps: usize,
+    order: &[usize],
 ) -> Realization {
     let n = topo.turns.len();
     let mut words: Vec<String> = vec![String::new(); n];
@@ -726,7 +807,7 @@ pub fn realise_greedy(
             };
         }
 
-        let t = frames.len();
+        let t = order[frames.len()];
         let turn = &topo.turns[t];
         let pinned = pin_pool(turn, &words, pools);
         let ordered = feasible_ordered(turn, prem, &pinned, &remcap, budget);
@@ -788,5 +869,67 @@ pub fn realise_greedy(
             }
             // f had no alternatives left → keep popping (f dropped).
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fail_first_order;
+    use crate::topology::{Overlap, Topology, Turn, Word};
+
+    fn turn(id: usize, length: usize, overlaps: Vec<(usize, usize, usize)>) -> Turn {
+        Turn {
+            id,
+            word: Word {
+                direction: 'H',
+                row: 0,
+                col: 0,
+                length,
+                overlaps: overlaps
+                    .into_iter()
+                    .map(|(index, cross_turn, cross_index)| Overlap { index, cross_turn, cross_index })
+                    .collect(),
+            },
+        }
+    }
+
+    /// Fail-first respects the crossing-tree dependency (a child never precedes
+    /// its parent) and, among ready turns, takes the most constrained first
+    /// (longest word, then most overlaps). Topology: opener T1(len7); T2(len8) and
+    /// T3(len10) both cross T1; T4(len8) crosses both T1 and T2.
+    #[test]
+    fn fail_first_is_topological_and_most_constrained() {
+        let topo = Topology {
+            n: 15,
+            k: 7,
+            m: 4,
+            turns: vec![
+                turn(1, 7, vec![]),
+                turn(2, 8, vec![(1, 1, 1)]),
+                turn(3, 10, vec![(1, 1, 2)]),
+                turn(4, 8, vec![(1, 1, 3), (8, 2, 2)]),
+            ],
+        };
+        // Opener forced first (sole ready). Then among {T2,T3} the longer T3 (len10)
+        // wins. T2 next (T4 still blocked on it). T4 last (both parents placed).
+        assert_eq!(fail_first_order(&topo), vec![0, 2, 1, 3]);
+    }
+
+    /// A pure chain (each turn crosses the previous) has only one valid order, so
+    /// fail-first coincides with tree/id order — it never violates dependencies.
+    #[test]
+    fn fail_first_on_a_chain_is_identity() {
+        let topo = Topology {
+            n: 15,
+            k: 7,
+            m: 4,
+            turns: vec![
+                turn(1, 7, vec![]),
+                turn(2, 8, vec![(1, 1, 1)]),
+                turn(3, 8, vec![(1, 2, 2)]),
+                turn(4, 8, vec![(1, 3, 2)]),
+            ],
+        };
+        assert_eq!(fail_first_order(&topo), vec![0, 1, 2, 3]);
     }
 }

@@ -163,8 +163,16 @@ pub fn sample(
         }
     }
 
+    // Canonical, process-stable order. `HashMap` iteration is randomised per
+    // process, which shuffles the returned supports (the *set* is deterministic
+    // given the seed, but the order is not) — that silently breaks any
+    // index-aligned dataset A/B. Sort by the canonical-support bits so dataset
+    // index `i` is reproducible across runs.
+    let mut keyed: Vec<(Bb, Played)> = found.into_iter().collect();
+    keyed.sort_by_key(|(canon, _)| canon.0);
+
     SampleReport {
-        supports: found.into_values().collect(),
+        supports: keyed.into_iter().map(|(_, pl)| pl).collect(),
         attempts,
         deepest,
     }
