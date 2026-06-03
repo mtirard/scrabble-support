@@ -74,12 +74,24 @@ words, letter-premiums) and low cyclomatic number over a high raw ceiling.**
 - Realizability is not modelled here (159/160 realized → no variance). That needs
   the censored high-m / starved-dictionary regime (`docs/research/0001`).
 
-## Next layer: the exotic substrate features (not yet computed)
+## Next layer: the exotic substrate features
 
 The Rust side deliberately stops at closed-form features and emits the raw
-substrate (edge list, bitmap, per-word geometry). Still to compute in WL and test
-against the tax: graph **algebraic connectivity** (Fiedler λ₂ of the crossing-graph
-Laplacian — a refinement of cyclomatic), **box-counting fractal dimension** and
-**H₁ holes** of the bitmap, and a **loopy-BP solution-count** estimate for the fill
-CSP (a near-direct realizability oracle). Hypothesis from the above: λ₂ will
-subsume cyclomatic as the cleaner "constraint-coupling" predictor of the tax.
+substrate (edge list, bitmap, per-word geometry). Computed and tested so far:
+
+**Algebraic connectivity (Fiedler λ₂)** of the crossing graph (overlap-count
+weighted Laplacian, from the emitted edge list). Hypothesis was that λ₂ would
+*subsume* cyclomatic. **Rejected.** λ₂ is a strong *univariate* predictor of the
+relative tax (corr 0.456, vs cyclomatic's raw 0.136 — cyclomatic only earns its
+keep after controlling for m/length, a suppressor effect), but the two are
+correlated proxies (0.598) for the same coupling. With both in the model,
+cyclomatic keeps the stronger marginal coefficient (+0.31, p=2e-4) and λ₂ adds
+almost nothing (R² 0.738 → 0.745, λ₂ p=0.03). **Conclusion: the cheap Rust-side
+cyclomatic count captures the constraint-coupling effect; the spectral feature is
+not worth adding.**
+
+Still untested (lower priority / wrong dataset): **box-counting fractal dimension**
+and **H₁ holes** of the bitmap, and a **loopy-BP solution-count** estimate for the
+fill CSP. The BP count is a near-direct realizability oracle — but realizability has
+no variance in this realizing dataset, so it belongs with the censored/starved
+regime, not here.

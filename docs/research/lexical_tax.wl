@@ -45,3 +45,22 @@ backtr = N[#["effort"]["backtracks"] & /@ real];
 cyc = N[#["features"]["cyclomatic"] & /@ real];
 Print["Corr(backtracks, cyclomatic)=", Correlation[backtr, cyc],
   "  Corr(backtracks, tax)=", Correlation[backtr, tax]];
+
+(* exotic feature test: Fiedler lambda_2 of the crossing graph (from the emitted
+   edge list, overlap-count weighted). Does it subsume cyclomatic? It does not. *)
+fiedler[r_] := Module[{m = r["params"]["m"], es, wadj, ev},
+  es = {#[[1]], #[[3]]} & /@ r["substrate"]["edges"];
+  wadj = ConstantArray[0., {m, m}];
+  Do[wadj[[e[[1]], e[[2]]]] += 1; wadj[[e[[2]], e[[1]]]] += 1, {e, es}];
+  ev = Sort[Re[Eigenvalues[DiagonalMatrix[Total /@ wadj] - wadj]]];
+  If[m >= 2, ev[[2]], 0.]];
+lam2 = N[fiedler /@ real];
+Print["Corr(lambda_2, tax/ub)=", Correlation[lam2, taxFrac],
+  "  Corr(cyclomatic, tax/ub)=", Correlation[cyc, taxFrac],
+  "  Corr(lambda_2, cyclomatic)=", Correlation[lam2, cyc]];
+sub2 = {"word_mult_sum", "m", "word_len_sum", "max_word_mult"};
+base = Transpose[std /@ Transpose[Xm[[All, Flatten[Position[allFeatKeys, #] & /@ sub2]]]]];
+withBoth = MapThread[Join, {base, Transpose[{std[cyc], std[lam2]}]}];
+lm3 = LinearModelFit[MapThread[Append, {withBoth, ys}], Array[x, 6], Array[x, 6]];
+Print["tax/ub ~ base + cyclomatic + lambda_2: R^2=", lm3["RSquared"],
+  "  (lambda_2 adds little over cyclomatic)"];
