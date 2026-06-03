@@ -678,18 +678,19 @@ fn fail_first_order(topo: &Topology) -> Vec<usize> {
     order
 }
 
-/// Bag-feasible candidate indices of `pinned`, ordered hardest-first (then by
-/// score, as a quality tie-break among equally-balancing words).
-fn feasible_ordered(
-    turn: &Turn,
-    prem: &Premiums,
-    pinned: &[String],
-    remcap: &[u32; 26],
-    budget: u32,
-) -> Vec<usize> {
-    let mut idx: Vec<usize> = (0..pinned.len())
+/// Bag-feasible candidate indices of `pinned` (unsorted): the words whose new-tile
+/// demand fits the remaining bag within the blank `budget`. This is a turn's live
+/// *domain* under the current commitments — `len()` is the most-constrained-
+/// variable signal the dynamic realiser branches on.
+fn feasible_filter(turn: &Turn, pinned: &[String], remcap: &[u32; 26], budget: u32) -> Vec<usize> {
+    (0..pinned.len())
         .filter(|&i| overflow_of(&demand1(turn, &pinned[i]), remcap) <= budget)
-        .collect();
+        .collect()
+}
+
+/// Order candidate indices of `pinned` hardest-first (then by score, a quality
+/// tie-break among equally-balancing words) — the bag-balance value ordering.
+fn sort_hardest_first(turn: &Turn, prem: &Premiums, pinned: &[String], idx: &mut [usize]) {
     idx.sort_by_key(|&i| {
         let w = &pinned[i];
         (
@@ -697,6 +698,18 @@ fn feasible_ordered(
             std::cmp::Reverse(turn_score(prem, turn, w, &[])),
         )
     });
+}
+
+/// Bag-feasible candidate indices of `pinned`, ordered hardest-first.
+fn feasible_ordered(
+    turn: &Turn,
+    prem: &Premiums,
+    pinned: &[String],
+    remcap: &[u32; 26],
+    budget: u32,
+) -> Vec<usize> {
+    let mut idx = feasible_filter(turn, pinned, remcap, budget);
+    sort_hardest_first(turn, prem, pinned, &mut idx);
     idx
 }
 
@@ -746,18 +759,24 @@ pub fn realise_greedy(
     pools: &[Vec<String>],
     max_steps: usize,
 ) -> Realization {
-    // Variable (turn) visitation order. The default is most-constrained-variable
-    // ordering (see [`fail_first_order`]): research/0007 found it a clear net win
-    // on the realization rate (only a single regressed support across 72) and
-    // *score-invariant* at the m≤8 where everything realizes without backtracking,
-    // so it costs the achievable predictor nothing. `REALISE_ORDER=tree` restores
-    // the old tree/id order (the `0006` baseline) for A/B reproduction.
-    let order: Vec<usize> = if std::env::var("REALISE_ORDER").as_deref() == Ok("tree") {
-        (0..topo.turns.len()).collect()
-    } else {
-        fail_first_order(topo)
-    };
-    realise_greedy_ordered(topo, prem, pools, max_steps, &order)
+    // Variable (turn) visitation order, by `REALISE_ORDER`:
+    //   `tree`     — tree/id order (the `0006` baseline; for A/B reproduction);
+    //   `dynamic`  — forward-checking DFS, branch on the live minimum-domain turn
+    //                (research/0008: a net loss — min-domain is a worse heuristic
+    //                than the static proxy, kept as a reproducible probe);
+    //   `fc`       — forward-checking on the static fail-first order (same order,
+    //                early dead-end pruning; research/0008);
+    //   default    — static fail-first (most-constrained by length/overlaps; the
+    //                `0007` win, score-invariant at m≤8 so the predictor is safe).
+    match std::env::var("REALISE_ORDER").as_deref() {
+        Ok("tree") => {
+            let order: Vec<usize> = (0..topo.turns.len()).collect();
+            realise_greedy_ordered(topo, prem, pools, max_steps, &order)
+        }
+        Ok("dynamic") => realise_greedy_fc(topo, prem, pools, max_steps, true),
+        Ok("fc") => realise_greedy_fc(topo, prem, pools, max_steps, false),
+        _ => realise_greedy_ordered(topo, prem, pools, max_steps, &fail_first_order(topo)),
+    }
 }
 
 /// The greedy bag-tracking DFS over a fixed turn-visitation `order` (turn indices;
@@ -868,6 +887,248 @@ fn realise_greedy_ordered(
                 break; // resume forward from the next turn
             }
             // f had no alternatives left → keep popping (f dropped).
+        }
+    }
+}
+
+/// A committed turn on the dynamic DFS stack. Unlike [`GFrame`] the chosen turn
+/// is decided at runtime (min live domain), and `newly_ready` records the children
+/// this commit unlocked so a backtrack can re-block them and drop their cache.
+struct DFrame {
+    t: usize,
+    /// Candidate indices into `pinned[t]`, hardest-first; `cursor` is the one in play.
+    domain: Vec<usize>,
+    cursor: usize,
+    remcap_before: [u32; 26],
+    budget_before: u32,
+    newly_ready: Vec<usize>,
+}
+
+/// Per-turn overlap parents (deduped) and the children each unlocks — the crossing
+/// DAG, used to maintain the ready frontier incrementally.
+fn parent_child_graph(topo: &Topology) -> (Vec<usize>, Vec<Vec<usize>>) {
+    let n = topo.turns.len();
+    let mut remaining = vec![0usize; n];
+    let mut children: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for (i, turn) in topo.turns.iter().enumerate() {
+        let mut ps: Vec<usize> = turn.word.overlaps.iter().map(|o| o.cross_turn - 1).collect();
+        ps.sort_unstable();
+        ps.dedup();
+        remaining[i] = ps.len();
+        for p in ps {
+            children[p].push(i);
+        }
+    }
+    (remaining, children)
+}
+
+/// Commit `word` on turn `t`: write it, place its blanks, and unlock any children
+/// whose last parent this is — caching each unlocked child's pinned pool (it
+/// changes only when a parent (re)commits). Returns the unlocked children and the
+/// new `(remcap, budget)`. Mirrors [`commit_word`]; `dyn_undo` reverses the graph
+/// side-effects.
+#[allow(clippy::too_many_arguments)]
+fn dyn_apply(
+    topo: &Topology,
+    prem: &Premiums,
+    pools: &[Vec<String>],
+    t: usize,
+    word: &str,
+    remcap: &[u32; 26],
+    budget: u32,
+    children: &[Vec<usize>],
+    remaining_parents: &mut [usize],
+    words: &mut [String],
+    blanks: &mut [Vec<usize>],
+    pinned: &mut [Vec<String>],
+    committed: &mut [bool],
+) -> (Vec<usize>, [u32; 26], u32) {
+    let (b, nrem, nbud) = commit_word(&topo.turns[t], prem, word, remcap, budget);
+    words[t] = word.to_string();
+    blanks[t] = b;
+    committed[t] = true;
+    let mut newly = Vec::new();
+    for &c in &children[t] {
+        remaining_parents[c] -= 1;
+        if remaining_parents[c] == 0 {
+            pinned[c] = pin_pool(&topo.turns[c], words, pools);
+            newly.push(c);
+        }
+    }
+    (newly, nrem, nbud)
+}
+
+/// Reverse the ready-frontier side-effects of a commit: re-block **every** child
+/// (symmetric to `dyn_apply`, which decremented every child's parent count, not
+/// only those that reached zero) and drop the pinned cache of the ones this commit
+/// had unlocked. The bag is restored by the caller from the frame.
+fn dyn_undo(
+    children_t: &[usize],
+    newly_ready: &[usize],
+    t: usize,
+    remaining_parents: &mut [usize],
+    pinned: &mut [Vec<String>],
+    committed: &mut [bool],
+) {
+    committed[t] = false;
+    for &c in children_t {
+        remaining_parents[c] += 1;
+    }
+    for &c in newly_ready {
+        pinned[c] = Vec::new();
+    }
+}
+
+/// Realise with a *forward-checking* DFS. At each node it scans the ready turns
+/// (parents committed), computes each one's live domain (pin-filtered pool ∩
+/// bag-feasible), and **backtracks immediately if any domain is empty** — a dead
+/// end found before descending into the doomed turn. It then branches on a ready
+/// turn chosen by:
+///   - `min_domain` — the smallest live domain (true most-constrained-variable;
+///     `REALISE_ORDER=dynamic`), or
+///   - otherwise — the static fail-first key (longest word, then most overlaps;
+///     `REALISE_ORDER=fc`), i.e. the exact [`fail_first_order`] sequence *plus*
+///     forward-checking, so it realises a superset of plain fail-first within any
+///     step budget (FC only prunes provably-dead nodes; same order, same leaves).
+///
+/// The pinned pool is cached when a turn becomes ready (it depends only on
+/// committed parents), so per step only the cheap bag filter is recomputed. Still
+/// a complete DFS — variable ordering and sound (empty-domain) pruning do not lose
+/// solutions — so `Exhausted` remains a true negative. Per-step it scans the whole
+/// ready frontier (~5× the per-step cost of [`realise_greedy_ordered`]); see
+/// research/0008 for whether the pruning earns that back.
+fn realise_greedy_fc(
+    topo: &Topology,
+    prem: &Premiums,
+    pools: &[Vec<String>],
+    max_steps: usize,
+    min_domain: bool,
+) -> Realization {
+    let n = topo.turns.len();
+    let mut words: Vec<String> = vec![String::new(); n];
+    let mut blanks: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut committed = vec![false; n];
+    let (mut remaining_parents, children) = parent_child_graph(topo);
+    // Pinned-pool cache: populated when a turn becomes ready, cleared on backtrack.
+    let mut pinned: Vec<Vec<String>> = vec![Vec::new(); n];
+    for t in 0..n {
+        if remaining_parents[t] == 0 {
+            pinned[t] = pin_pool(&topo.turns[t], &words, pools);
+        }
+    }
+
+    let mut frames: Vec<DFrame> = Vec::with_capacity(n);
+    let mut remcap = bag_caps();
+    let mut budget = BLANKS;
+    let mut steps = 0usize;
+    let mut backtracks = 0usize;
+    let mut deepest_dead_end = 0usize;
+    let trace = std::env::var("REALISE_TRACE").is_ok();
+    let t0 = std::time::Instant::now();
+    let effort = |steps, backtracks, deepest_dead_end| Effort {
+        steps,
+        backtracks,
+        deepest_dead_end,
+        restarts: 0,
+        wall_ns: t0.elapsed().as_nanos(),
+    };
+
+    loop {
+        if frames.len() == n {
+            return Realization {
+                outcome: Outcome::Realized(assemble(topo, prem, words, blanks)),
+                effort: effort(steps, backtracks, deepest_dead_end),
+            };
+        }
+        steps += 1;
+        if steps > max_steps {
+            return Realization {
+                outcome: Outcome::BudgetHit,
+                effort: effort(steps, backtracks, deepest_dead_end),
+            };
+        }
+
+        // Scan the ready frontier: forward-check for an empty domain, else pick the
+        // turn to branch on. `min_domain` ranks by live domain size (smaller is
+        // more constrained); otherwise by the static fail-first key (longer word,
+        // then more overlaps). Both tie-break on lowest index (ascending scan + a
+        // strict comparison), so `fc` reproduces `fail_first_order` exactly.
+        let mut best: Option<(usize, Vec<usize>)> = None;
+        let mut best_rank = i64::MIN;
+        let mut dead: Option<usize> = None;
+        for t in 0..n {
+            if committed[t] || remaining_parents[t] != 0 {
+                continue;
+            }
+            let dom = feasible_filter(&topo.turns[t], &pinned[t], &remcap, budget);
+            if dom.is_empty() {
+                dead = Some(t);
+                break;
+            }
+            // "Larger rank = pick first." For min-domain, negate the size.
+            let rank = if min_domain {
+                -(dom.len() as i64)
+            } else {
+                let w = &topo.turns[t].word;
+                (w.length as i64) << 8 | w.overlaps.len() as i64
+            };
+            if rank > best_rank {
+                best_rank = rank;
+                best = Some((t, dom));
+            }
+        }
+
+        if dead.is_none() {
+            let (t, mut domain) = best.expect("a connected topology has a ready turn until all placed");
+            sort_hardest_first(&topo.turns[t], prem, &pinned[t], &mut domain);
+            let cand = domain[0];
+            let word = pinned[t][cand].clone();
+            let (newly, nrem, nbud) = dyn_apply(
+                topo, prem, pools, t, &word, &remcap, budget, &children,
+                &mut remaining_parents, &mut words, &mut blanks, &mut pinned, &mut committed,
+            );
+            frames.push(DFrame { t, domain, cursor: 0, remcap_before: remcap, budget_before: budget, newly_ready: newly });
+            remcap = nrem;
+            budget = nbud;
+            continue;
+        }
+
+        let dt = dead.unwrap();
+        deepest_dead_end = deepest_dead_end.max(topo.turns[dt].id);
+        if trace {
+            eprintln!("turn {} empty domain; backtracking @ step {}", topo.turns[dt].id, steps);
+        }
+        // Backtrack to the deepest frame with an untried candidate, restoring the
+        // bag and re-blocking unlocked children each time.
+        loop {
+            let mut f = match frames.pop() {
+                Some(f) => f,
+                None => {
+                    return Realization {
+                        outcome: Outcome::Exhausted,
+                        effort: effort(steps, backtracks, deepest_dead_end),
+                    };
+                }
+            };
+            backtracks += 1;
+            dyn_undo(&children[f.t], &f.newly_ready, f.t, &mut remaining_parents, &mut pinned, &mut committed);
+            remcap = f.remcap_before;
+            budget = f.budget_before;
+            f.cursor += 1;
+            if f.cursor < f.domain.len() {
+                let cand = f.domain[f.cursor];
+                let word = pinned[f.t][cand].clone();
+                let (newly, nrem, nbud) = dyn_apply(
+                    topo, prem, pools, f.t, &word, &remcap, budget, &children,
+                    &mut remaining_parents, &mut words, &mut blanks, &mut pinned, &mut committed,
+                );
+                f.newly_ready = newly;
+                remcap = nrem;
+                budget = nbud;
+                frames.push(f);
+                break;
+            }
+            // f exhausted → keep popping (f dropped).
         }
     }
 }

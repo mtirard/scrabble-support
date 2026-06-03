@@ -23,6 +23,14 @@
          --seed $s --max-attempts 500000 --max-steps 300000 \
          --dataset build/realizability/rate_ff_m${m}.json   # default = fail-first
      done
+   For the section (2) mode comparison (research/0008), also regenerate the
+   forward-checking probes (slower, ~6x; REALISE_ORDER=dyn min-domain, =fc static):
+     for m in 12 13 14; do s=$((m*7+3)); for mode in dyn fc; do
+       REALISE_ORDER=$([ $mode = dyn ] && echo dynamic || echo fc) \
+         supports 15 7 $m --crossing --sparse --samples 24 --seed $s \
+         --max-attempts 500000 --max-steps 300000 \
+         --dataset build/realizability/rate_${mode}_m${m}.json
+     done; done
    Run: wolframscript -file docs/research/ordering.wl *)
 
 dir = "/Users/mtirard/Developer/scrabble-support/build/realizability";
@@ -49,3 +57,23 @@ Print["  all  ", tot["tree"], "/", tot["n"], "    ", tot["ff"], "/", tot["n"],
   Round[100. tot["ff"]/tot["n"], 0.1], "%)"];
 Print["\nfail-first realises ", tot["g"], " supports tree order censors and regresses ",
   tot["r"], " — a net +", tot["g"] - tot["r"], " across ", tot["n"], " supports."];
+
+(* --- (2) all four ordering modes, pooled rate + backtracks on co-realized
+   supports (research/0008). Needs the rate_{dynamic,fc}_m*.json sets too. --- *)
+modes = {"tree", "ff", "dyn", "fc"};
+have[tag_] := AllTrue[ms, FileExistsQ[FileNameJoin[{dir, "rate_" <> tag <> "_m" <> ToString[#] <> ".json"}]] &];
+If[AllTrue[modes, have],
+ Print["\nmode comparison (pooled m=12-14, ", 24 Length[ms], " supports):"];
+ Print["  mode        realized   vs fail-first (gained/regressed)"];
+ ff = Join @@ (load["ff", #] & /@ ms);
+ Do[Module[{rs = Join @@ (load[tag, #] & /@ ms), tot2, g, r},
+    tot2 = Count[rs, _?real];
+    g = Count[Range[Length[rs]], i_ /; (! real[ff[[i]]] && real[rs[[i]]])];
+    r = Count[Range[Length[rs]], i_ /; (real[ff[[i]]] && ! real[rs[[i]]])];
+    Print["  ", StringPadRight[tag, 10], "  ", tot2, "/", Length[rs],
+      If[tag == "ff", "", "      +" <> ToString[g] <> " / -" <> ToString[r]]]],
+   {tag, modes}];
+ Print["\nfindings: min-domain (dynamic) regresses fail-first; forward-checking on ",
+   "the fail-first order (fc) gains a single support at ~6x per-step cost. Cheap ",
+   "search-ordering caps at static fail-first (research/0008)."],
+ Print["\n(mode comparison skipped — generate rate_{dyn,fc}_m*.json; see header)"]];
