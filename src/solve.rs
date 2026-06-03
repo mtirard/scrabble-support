@@ -43,6 +43,55 @@ pub struct Fill {
     pub score: u32,
 }
 
+/// The honest realizability label (ADR-0005). `Exhausted` is a *complete* search
+/// that found no fill — a true negative for these pools; `BudgetHit` is censored
+/// (the `max_steps` cutoff bit before the search finished), and must never be read
+/// as "unrealizable".
+#[derive(Clone, Debug)]
+pub enum Outcome {
+    Realized(Fill),
+    Exhausted,
+    BudgetHit,
+}
+
+/// Solver-effort covariates (ADR-0005 Appendix A.H): logged for calibration and
+/// difficulty disentangling, never fed back as structural predictors. `restarts`
+/// is always 0 for the greedy DFS (it has none); the field is kept so the logged
+/// schema is uniform with restart-based oracles.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Effort {
+    pub steps: usize,
+    pub backtracks: usize,
+    pub deepest_dead_end: usize,
+    pub restarts: usize,
+    pub wall_ns: u128,
+}
+
+/// The oracle's verdict plus the effort it took to reach it.
+#[derive(Clone, Debug)]
+pub struct Realization {
+    pub outcome: Outcome,
+    pub effort: Effort,
+}
+
+impl Realization {
+    pub fn realized(&self) -> bool {
+        matches!(self.outcome, Outcome::Realized(_))
+    }
+    pub fn fill(&self) -> Option<&Fill> {
+        match &self.outcome {
+            Outcome::Realized(f) => Some(f),
+            _ => None,
+        }
+    }
+    pub fn into_fill(self) -> Option<Fill> {
+        match self.outcome {
+            Outcome::Realized(f) => Some(f),
+            _ => None,
+        }
+    }
+}
+
 /// A crossing edge `(turn1, pos1, turn2, pos2)` in ASP terms (ids and 1-based
 /// positions). Both turns' words must agree at their respective positions.
 type Edge = (usize, usize, usize, usize);
@@ -625,8 +674,11 @@ fn commit_word(
 /// pinned by its committed parent; at every turn try bag-feasible words
 /// *hardest-first* (spending awkward letters early to keep the remaining bag
 /// balanced), backtracking to the next-best on a dead end. `max_steps` bounds
-/// the total commits+backtracks. Returns the realised fill or `None` if no valid
-/// fill is reached within the step budget.
+/// the total commits+backtracks.
+///
+/// Returns a [`Realization`]: the honest label ([`Outcome`]) — distinguishing a
+/// completed search that found no fill (`Exhausted`, a true negative) from the
+/// `max_steps` cutoff (`BudgetHit`, censored) — plus the [`Effort`] covariates.
 ///
 /// Unlike [`realise`] this does the per-turn choice in Rust (no Clingo): for a
 /// single pinned turn the only constraints are the pin and the global bag, both
@@ -637,7 +689,7 @@ pub fn realise_greedy(
     prem: &Premiums,
     pools: &[Vec<String>],
     max_steps: usize,
-) -> Option<Fill> {
+) -> Realization {
     let n = topo.turns.len();
     let mut words: Vec<String> = vec![String::new(); n];
     let mut blanks: Vec<Vec<usize>> = vec![Vec::new(); n];
@@ -645,15 +697,33 @@ pub fn realise_greedy(
     let mut remcap = bag_caps();
     let mut budget = BLANKS;
     let mut steps = 0usize;
+    let mut backtracks = 0usize;
+    let mut deepest_dead_end = 0usize;
     let trace = std::env::var("REALISE_TRACE").is_ok();
+    let t0 = std::time::Instant::now();
+
+    // Effort snapshot (restarts are always 0 — the greedy DFS has none).
+    let effort = |steps, backtracks, deepest_dead_end| Effort {
+        steps,
+        backtracks,
+        deepest_dead_end,
+        restarts: 0,
+        wall_ns: t0.elapsed().as_nanos(),
+    };
 
     loop {
         if frames.len() == n {
-            return Some(assemble(topo, prem, words, blanks));
+            return Realization {
+                outcome: Outcome::Realized(assemble(topo, prem, words, blanks)),
+                effort: effort(steps, backtracks, deepest_dead_end),
+            };
         }
         steps += 1;
         if steps > max_steps {
-            return None;
+            return Realization {
+                outcome: Outcome::BudgetHit,
+                effort: effort(steps, backtracks, deepest_dead_end),
+            };
         }
 
         let t = frames.len();
@@ -678,6 +748,7 @@ pub fn realise_greedy(
             continue;
         }
 
+        deepest_dead_end = deepest_dead_end.max(turn.id);
         if trace {
             eprintln!(
                 "turn {} dead-end (pinned {}, budget {}); backtracking @ step {}",
@@ -692,8 +763,16 @@ pub fn realise_greedy(
         loop {
             let mut f = match frames.pop() {
                 Some(f) => f,
-                None => return None, // exhausted: no valid fill
+                None => {
+                    // No frame left to revise: the search is complete and no fill
+                    // exists for these pools — a true negative.
+                    return Realization {
+                        outcome: Outcome::Exhausted,
+                        effort: effort(steps, backtracks, deepest_dead_end),
+                    };
+                }
             };
+            backtracks += 1;
             remcap = f.remcap_before;
             budget = f.budget_before;
             f.cursor += 1;

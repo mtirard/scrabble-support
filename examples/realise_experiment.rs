@@ -29,18 +29,25 @@ fn main() {
     }
 
     let start = std::time::Instant::now();
-    let fill = realise_greedy(&topo, &prem, &pools, 2_000_000);
-    println!("greedy bag-balanced realise: {:.2?}", start.elapsed());
-    match fill {
-        Some(f) => {
+    let r = realise_greedy(&topo, &prem, &pools, 2_000_000);
+    println!(
+        "greedy bag-balanced realise: {:.2?} ({} steps, {} backtracks)",
+        start.elapsed(),
+        r.effort.steps,
+        r.effort.backtracks
+    );
+    use scrabble_support::solve::Outcome;
+    match &r.outcome {
+        Outcome::Realized(f) => {
             println!("score {}", f.score);
             for (i, w) in f.words.iter().enumerate() {
                 let b = &f.blanks[i];
                 println!("  turn {:2}: {}{}", i + 1, w, if b.is_empty() { String::new() } else { format!("  blanks@{:?}", b) });
             }
-            verify(&topo, &f);
+            verify(&topo, f);
         }
-        None => println!("UNSAT (no valid fill found within retry budget)"),
+        Outcome::Exhausted => println!("UNREALIZABLE (complete search, no valid fill exists)"),
+        Outcome::BudgetHit => println!("UNKNOWN (censored: hit the step budget)"),
     }
 }
 

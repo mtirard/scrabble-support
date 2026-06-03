@@ -286,10 +286,18 @@ fn realise_top(
         .collect();
 
     println!("\nrealising top support against {dict} ...");
-    let start = std::time::Instant::now();
-    match realise_greedy(&topo, &prem, &pools, 1_000_000) {
-        Some(f) => {
-            println!("found a valid fill — score {} ({:.2?})", f.score, start.elapsed());
+    let r = realise_greedy(&topo, &prem, &pools, 1_000_000);
+    let e = &r.effort;
+    use scrabble_support::solve::Outcome;
+    match &r.outcome {
+        Outcome::Realized(f) => {
+            println!(
+                "found a valid fill — score {} ({:.2?}, {} steps, {} backtracks)",
+                f.score,
+                std::time::Duration::from_nanos(e.wall_ns as u64),
+                e.steps,
+                e.backtracks
+            );
             for (i, w) in f.words.iter().enumerate() {
                 let b = &f.blanks[i];
                 let tag = if b.is_empty() {
@@ -300,9 +308,13 @@ fn realise_top(
                 println!("  turn {:2}: {}{}", i + 1, w, tag);
             }
         }
-        None => println!(
-            "no valid CSW21 fill found within the step budget ({:.2?}) — this topology may be unrealizable",
-            start.elapsed()
+        Outcome::Exhausted => println!(
+            "UNREALIZABLE: complete search found no CSW21 fill ({} steps, {} backtracks, deepest dead-end turn {})",
+            e.steps, e.backtracks, e.deepest_dead_end
+        ),
+        Outcome::BudgetHit => println!(
+            "UNKNOWN (censored): hit the step budget before finishing ({} steps, {} backtracks)",
+            e.steps, e.backtracks
         ),
     }
 }

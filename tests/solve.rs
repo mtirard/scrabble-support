@@ -3,7 +3,7 @@
 //! with in-memory word pools so the solver's choice is pinned down exactly.
 
 use scrabble_support::premium::Premiums;
-use scrabble_support::solve::{realise, realise_greedy, solve};
+use scrabble_support::solve::{realise, realise_greedy, solve, Outcome};
 use scrabble_support::topology::{Overlap, Topology, Turn, Word};
 
 fn opener(direction: char, row: usize, col: usize, len: usize) -> Turn {
@@ -81,7 +81,7 @@ fn filler_pins_a_word_against_every_overlap() {
         pool(&["RYA", "QYE", "RYE"]),
     ];
 
-    let fill = realise_greedy(&topo, &prem, &pools, 100).expect("a valid fill exists");
+    let fill = realise_greedy(&topo, &prem, &pools, 100).into_fill().expect("a valid fill exists");
     assert_eq!(
         fill.words,
         vec!["BCD", "BAR", "DOE", "RYE"]
@@ -230,7 +230,7 @@ fn greedy_realiser_spends_hard_letters_first() {
     // crosses JZ), BAB needs 'A' (so it crosses AE). Both bag-feasible.
     let pools = vec![pool(&["AE", "JZ"]), pool(&["AJA", "BAB"])];
 
-    let fill = realise_greedy(&topo, &prem, &pools, 100).expect("a fill exists");
+    let fill = realise_greedy(&topo, &prem, &pools, 100).into_fill().expect("a fill exists");
     assert_eq!(fill.words, vec!["JZ".to_string(), "AJA".to_string()], "hardest opener first");
 }
 
@@ -252,6 +252,38 @@ fn greedy_realiser_backtracks_off_a_dead_end() {
     // Only BAB available for turn 2 → needs the opener to carry 'A' at (7,7).
     let pools = vec![pool(&["AE", "JZ"]), pool(&["BAB"])];
 
-    let fill = realise_greedy(&topo, &prem, &pools, 100).expect("a fill exists after backtrack");
+    let fill = realise_greedy(&topo, &prem, &pools, 100).into_fill().expect("a fill exists after backtrack");
     assert_eq!(fill.words, vec!["AE".to_string(), "BAB".to_string()]);
+}
+
+/// The honest label (ADR-0005): the oracle must tell a *completed* search that
+/// found no fill (a true negative) apart from a search that merely ran out of
+/// step budget (censored). Same unsatisfiable topology as the solve test above.
+#[test]
+fn greedy_distinguishes_exhausted_from_budget_hit() {
+    let prem = Premiums::standard();
+    let topo = Topology {
+        n: 15,
+        k: 2,
+        m: 2,
+        turns: vec![opener('H', 7, 7, 2), crossing(2, 'V', 6, 7, 3, 2, 1, 1)],
+    };
+    // X != A at the crossing: no fill exists. With ample steps the search runs to
+    // completion and reports a true negative.
+    let unsat = vec![pool(&["XY"]), pool(&["CAT"])];
+    let r = realise_greedy(&topo, &prem, &unsat, 1000);
+    assert!(matches!(r.outcome, Outcome::Exhausted), "complete search, true negative");
+    assert!(r.fill().is_none());
+    assert!(r.effort.steps > 0 && r.effort.backtracks > 0, "it tried and backtracked");
+
+    // A solvable topology, but with no step budget: censored, not a negative.
+    let sat = vec![pool(&["AB"]), pool(&["CAT"])]; // opener A at (7,7) crosses CAT's A
+    let hit = realise_greedy(&topo, &prem, &sat, 0);
+    assert!(matches!(hit.outcome, Outcome::BudgetHit), "cut off, unknown");
+
+    // Same solvable topology with budget: realised, and effort is logged.
+    let ok = realise_greedy(&topo, &prem, &sat, 1000);
+    assert!(matches!(ok.outcome, Outcome::Realized(_)));
+    assert!(ok.fill().is_some());
+    assert!(ok.effort.wall_ns > 0, "wall-time is a logged covariate");
 }
