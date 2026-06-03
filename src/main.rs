@@ -23,8 +23,10 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
 
     // Flags that take a following value.
-    const VALUE_FLAGS: &[&str] =
-        &["--max-depth", "--samples", "--seed", "--max-attempts", "--dict", "--dataset", "--max-steps"];
+    const VALUE_FLAGS: &[&str] = &[
+        "--max-depth", "--samples", "--seed", "--max-attempts", "--dict", "--dataset",
+        "--max-steps", "--cap",
+    ];
     let mut positional: Vec<&String> = Vec::new();
     let mut skip_next = false;
     for a in args.iter() {
@@ -89,8 +91,12 @@ fn main() {
         let max_steps = flag_val(&args, "--max-steps")
             .and_then(|s| s.parse().ok())
             .unwrap_or(1_000_000);
+        let calibrate = args.iter().any(|a| a == "--calibrate");
+        let cap = flag_val(&args, "--cap").and_then(|s| s.parse().ok()).unwrap_or(300);
+        let resolve_budget_hit = args.iter().any(|a| a == "--resolve-budget-hit");
         run_sampler(
-            &p, n_samples, seed, max_attempts, bias, family, emit, realise, &dict, dataset, max_steps,
+            &p, n_samples, seed, max_attempts, bias, family, emit, realise, &dict, dataset,
+            max_steps, calibrate, cap, resolve_budget_hit,
         );
         return;
     }
@@ -152,6 +158,9 @@ fn run_sampler(
     dict: &str,
     dataset: Option<String>,
     max_steps: usize,
+    calibrate: bool,
+    cap: usize,
+    resolve_budget_hit: bool,
 ) {
     let prem = Premiums::for_board(p.n);
     let bias_name = match bias {
@@ -299,8 +308,113 @@ fn run_sampler(
         }
     }
 
+    if calibrate {
+        run_calibration(p, &scored, dict, max_steps, cap, resolve_budget_hit);
+    }
+
     if realise {
         realise_top(p, scored.first().map(|(_, _, pl)| *pl), dict);
+    }
+}
+
+/// Calibrate the greedy oracle's bias (ADR-0005 Decision 3) over the sampled
+/// supports: for each, run greedy then the exact clingo oracle (uncapped
+/// feasibility for the false-UNSAT check, capped `#maximize` for the optimum),
+/// and report greedy's false-UNSAT rate and its score gap-to-optimal — the two
+/// numbers that say how solver-tuned the dataset's signal is.
+fn run_calibration(
+    p: &Params,
+    scored: &[(u32, Features, &scrabble_support::sample::Played)],
+    dict: &str,
+    max_steps: usize,
+    cap: usize,
+    resolve_budget_hit: bool,
+) {
+    use scrabble_support::calibrate::{calibrate_one, CalOpts, Exact, Greedy, Report};
+    use scrabble_support::words::WordList;
+
+    let lengths: Vec<usize> = (p.k..=p.n).collect();
+    let words = match WordList::load(dict, &lengths) {
+        Ok(w) => w,
+        Err(e) => {
+            eprintln!("could not load dictionary {dict}: {e}");
+            return;
+        }
+    };
+    let prem = Premiums::for_board(p.n);
+    let opts = CalOpts { max_steps, cap, resolve_budget_hit };
+    println!(
+        "\ncalibrating greedy vs exact clingo over {} supports (max_steps={}, cap={}{}) ...",
+        scored.len(),
+        max_steps,
+        cap,
+        if resolve_budget_hit { ", resolving budget-hits" } else { "" },
+    );
+
+    let mut comparisons = Vec::with_capacity(scored.len());
+    for (i, (_, _, pl)) in scored.iter().enumerate() {
+        let topo = Topology::from_played(p, pl);
+        let pools: Vec<Vec<String>> =
+            topo.turns.iter().map(|t| words.of_len(t.word.length).to_vec()).collect();
+        let t0 = std::time::Instant::now();
+        let c = calibrate_one(&topo, &prem, &pools, &opts);
+        let (gtag, gsc) = match c.greedy {
+            Greedy::Realized(s) => ("Realized", Some(s)),
+            Greedy::Exhausted => ("Exhausted", None),
+            Greedy::BudgetHit => ("BudgetHit", None),
+        };
+        let etag = match c.exact {
+            Exact::Feasible { optimum: Some(o) } => format!("optimum={o}"),
+            Exact::Feasible { optimum: None } => "feasible".to_string(),
+            Exact::Infeasible => "infeasible".to_string(),
+            Exact::Skipped => "skipped".to_string(),
+        };
+        let gap = c.score_gap().map_or(String::new(), |g| format!("  gap={g}"));
+        let flag = if c.false_unsat() { "  ⚠ FALSE-UNSAT" } else { "" };
+        println!(
+            "  #{i:<3} greedy={gtag}{} exact={etag}{gap}{flag}  ({:.2?})",
+            gsc.map_or(String::new(), |s| format!("({s})")),
+            t0.elapsed(),
+        );
+        comparisons.push(c);
+    }
+
+    let report = Report { comparisons };
+    let exhausted = report.comparisons.iter().filter(|c| matches!(c.greedy, Greedy::Exhausted)).count();
+    let realized = report.comparisons.iter().filter(|c| matches!(c.greedy, Greedy::Realized(_))).count();
+    let budget = report.comparisons.iter().filter(|c| matches!(c.greedy, Greedy::BudgetHit)).count();
+    let gaps = report.score_gaps();
+    let neg = gaps.iter().filter(|&&g| g < 0).count();
+
+    println!("\n=== calibration report ===");
+    println!("greedy: {realized} realized, {exhausted} exhausted, {budget} budget-hit");
+    match report.false_unsat_rate() {
+        Some(r) => println!(
+            "false-UNSAT rate: {:.1}% ({} of resolved exhausted cases were actually feasible)",
+            r * 100.0,
+            report.comparisons.iter().filter(|c| c.false_unsat()).count(),
+        ),
+        None => println!("false-UNSAT rate: n/a (no exhausted case resolved by the exact oracle)"),
+    }
+    if gaps.is_empty() {
+        println!("score gap-to-optimal: n/a (no realized instance with a solved optimum)");
+    } else {
+        let mut sorted = gaps.clone();
+        sorted.sort_unstable();
+        let median = sorted[sorted.len() / 2];
+        println!(
+            "score gap-to-optimal over {} fills: mean={:.1} median={} min={} max={}{}",
+            gaps.len(),
+            report.mean_gap().unwrap(),
+            median,
+            sorted[0],
+            sorted[sorted.len() - 1],
+            if neg > 0 {
+                format!("  ({neg} negative — BUG: ceiling should bound greedy's true score)")
+            } else {
+                String::new()
+            },
+        );
     }
 }
 

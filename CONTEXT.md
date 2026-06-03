@@ -109,6 +109,17 @@ stack per word, reuse and the crossing-graph cyclomatic number are first class),
 target) — best tiles paired with each cell's fixed multiplier *leverage*. The gap from this
 ceiling to a realised score is the **lexical tax**.
 
+**Greedy calibration** (ADR-0005 Decision 3; `calibrate`, CLI `--calibrate`):
+Two numbers that say how solver-tuned the dataset's labels are, measured against an exact
+clingo oracle (`docs/research/0001`). The **false-UNSAT rate** is the fraction of greedy
+`Exhausted` verdicts that a *complete* clingo feasibility search proves fillable — **0%**, and
+structurally so (overlaps only ever point to earlier turns, so greedy's DFS is complete). The
+**score gap-to-optimal** is the **blank-free ceiling** (clingo's `#maximize` objective over each
+turn's top-`cap` words, greedy's own words unioned in — *not* the post-blank `Fill::score`, which
+can dip below greedy) minus greedy's achieved score: an upper bound on greedy's suboptimality,
+measured at **~12–15%**. Conclusion: realizability is trustworthy; achievable-score is a biased
+proxy and stays a *secondary* target.
+
 ## Relationships
 
 - A **Perfect support** is the disjoint union of exactly $m$ **Plays** (a partition of its cells).
