@@ -102,8 +102,12 @@ remainder at the tail. The opposite of score-maximising, which strands them.
 A support predicted to admit a high-scoring **Realisation**. Direction sharpened (ADR-0005):
 instead of one hand-tuned order-independent proxy, fit predictors of *realizability* and *score*
 from a wide feature set. The **reuse term** — once excluded from the proxy — is now a *primary*
-score lever (ADR-0004), not out of scope. The old proxy (`score::features`) survives only as a
-weak seed to be replaced.
+score lever (ADR-0004), not out of scope. The old order-independent proxy is **replaced**:
+`score::features` now reads the **Topology** (premiums count new tiles only, word-multipliers
+stack per word, reuse and the crossing-graph cyclomatic number are first class), and
+`score::upper_bound` is the analytic, solver-independent score ceiling (ADR-0005's primary
+target) — best tiles paired with each cell's fixed multiplier *leverage*. The gap from this
+ceiling to a realised score is the **lexical tax**.
 
 ## Relationships
 

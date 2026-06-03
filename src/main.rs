@@ -9,7 +9,8 @@ use scrabble_support::params::Params;
 use scrabble_support::premium::Premiums;
 use scrabble_support::render::{render, render_order};
 use scrabble_support::sample::{sample, Bias, Family};
-use scrabble_support::score::features;
+use scrabble_support::score::{features, upper_bound, Features};
+use scrabble_support::topology::Topology;
 use scrabble_support::witness::is_reachable;
 
 fn flag_val<'a>(args: &'a [String], name: &str) -> Option<&'a String> {
@@ -181,13 +182,26 @@ fn run_sampler(
         return;
     }
 
-    // Rank by the tunable structural score; show the best few.
-    let mut scored: Vec<_> = report
+    // Geometric supports don't convert to a topology, so the topology-aware
+    // features and the analytic ceiling don't apply — just list a few.
+    if !converts {
+        for pl in report.supports.iter().take(5) {
+            print!("\n{}", render(p, &prem, &pl.support));
+        }
+        return;
+    }
+
+    // Rank by the analytic, solver-independent score ceiling (ADR-0005). Each
+    // convertible support carries its topology, features, and upper bound.
+    let mut scored: Vec<(u32, Features, &scrabble_support::sample::Played)> = report
         .supports
         .iter()
-        .map(|pl| (features(p, &prem, &pl.support), pl))
+        .map(|pl| {
+            let topo = Topology::from_played(p, pl);
+            (upper_bound(&prem, &topo), features(&prem, &topo), pl)
+        })
         .collect();
-    scored.sort_by(|a, b| b.0.weighted().partial_cmp(&a.0.weighted()).unwrap());
+    scored.sort_by(|a, b| b.0.cmp(&a.0));
 
     // Full-sample feature spread: is the generator covering a wide range, or
     // clustering on one kind of shape?
@@ -206,22 +220,26 @@ fn run_sampler(
             );
         };
         println!("\nfeature spread over {} supports:", scored.len());
-        summary("score", &scored.iter().map(|(f, _)| f.weighted()).collect::<Vec<_>>());
-        summary("TW hits", &scored.iter().map(|(f, _)| f.tw as f64).collect::<Vec<_>>());
-        summary("DW hits", &scored.iter().map(|(f, _)| f.dw as f64).collect::<Vec<_>>());
-        summary("longest", &scored.iter().map(|(f, _)| f.longest_word as f64).collect::<Vec<_>>());
-        summary("len_sum", &scored.iter().map(|(f, _)| f.word_len_sum as f64).collect::<Vec<_>>());
+        summary("upper_bnd", &scored.iter().map(|(ub, _, _)| *ub as f64).collect::<Vec<_>>());
+        summary("TW hits", &scored.iter().map(|(_, f, _)| f.tw as f64).collect::<Vec<_>>());
+        summary("DW hits", &scored.iter().map(|(_, f, _)| f.dw as f64).collect::<Vec<_>>());
+        summary("cyclomatic", &scored.iter().map(|(_, f, _)| f.cyclomatic as f64).collect::<Vec<_>>());
+        summary("longest", &scored.iter().map(|(_, f, _)| f.longest_word as f64).collect::<Vec<_>>());
+        summary("len_sum", &scored.iter().map(|(_, f, _)| f.word_len_sum as f64).collect::<Vec<_>>());
     }
 
-    for (rank, (f, pl)) in scored.iter().take(5).enumerate() {
+    for (rank, (ub, f, pl)) in scored.iter().take(5).enumerate() {
         println!(
-            "\n#{} score={:.1}  TW={} DW={} TL={} DL={}  words={} len_sum={} longest={}",
+            "\n#{} upper_bound={}  TW={} DW={} TL={} DL={}  stacks={} reuse={} cyc={}  words={} len_sum={} longest={}",
             rank + 1,
-            f.weighted(),
+            ub,
             f.tw,
             f.dw,
             f.tl,
             f.dl,
+            f.stacked_words,
+            f.total_reuse,
+            f.cyclomatic,
             f.word_count,
             f.word_len_sum,
             f.longest_word
@@ -230,15 +248,11 @@ fn run_sampler(
     }
 
     if emit {
-        emit_files(p, &prem, &scored, converts);
+        emit_files(p, &prem, &scored);
     }
 
     if realise {
-        if !converts {
-            eprintln!("--realise needs --clean or --crossing (only these convert to a topology)");
-            return;
-        }
-        realise_top(p, scored.first().map(|(_, pl)| *pl), dict);
+        realise_top(p, scored.first().map(|(_, _, pl)| *pl), dict);
     }
 }
 
@@ -298,8 +312,7 @@ fn realise_top(
 fn emit_files(
     p: &Params,
     prem: &scrabble_support::premium::Premiums,
-    scored: &[(scrabble_support::score::Features, &scrabble_support::sample::Played)],
-    converts: bool,
+    scored: &[(u32, Features, &scrabble_support::sample::Played)],
 ) {
     let dir = std::path::Path::new("build/supports");
     if let Err(e) = std::fs::create_dir_all(dir) {
@@ -307,16 +320,19 @@ fn emit_files(
         return;
     }
     let count = scored.len().min(20);
-    for (i, (f, pl)) in scored.iter().take(count).enumerate() {
+    for (i, (ub, f, pl)) in scored.iter().take(count).enumerate() {
         let mut s = String::new();
         s.push_str(&format!(
-            "# support {:02}  score={:.1}\n# TW={} DW={} TL={} DL={}  words={} len_sum={} longest={}\n",
+            "# support {:02}  upper_bound={}\n# TW={} DW={} TL={} DL={}  stacks={} reuse={} cyc={}  words={} len_sum={} longest={}\n",
             i + 1,
-            f.weighted(),
+            ub,
             f.tw,
             f.dw,
             f.tl,
             f.dl,
+            f.stacked_words,
+            f.total_reuse,
+            f.cyclomatic,
             f.word_count,
             f.word_len_sum,
             f.longest_word
@@ -329,13 +345,11 @@ fn emit_files(
         if let Err(e) = std::fs::write(&path, s) {
             eprintln!("could not write {}: {e}", path.display());
         }
-        // For convertible supports also emit the filler-ready topology JSON.
-        if converts {
-            let topo = scrabble_support::topology::Topology::from_played(p, pl);
-            let jpath = dir.join(format!("support_{:02}.json", i + 1));
-            if let Err(e) = std::fs::write(&jpath, topo.to_json()) {
-                eprintln!("could not write {}: {e}", jpath.display());
-            }
+        // Also emit the filler-ready topology JSON (all scored supports convert).
+        let topo = Topology::from_played(p, pl);
+        let jpath = dir.join(format!("support_{:02}.json", i + 1));
+        if let Err(e) = std::fs::write(&jpath, topo.to_json()) {
+            eprintln!("could not write {}: {e}", jpath.display());
         }
     }
     println!("\nwrote {count} play-order maps to {}/", dir.display());
