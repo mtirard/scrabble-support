@@ -153,6 +153,7 @@ pub fn record_for(
     words: &WordList,
     max_steps: usize,
     cap: usize,
+    optimise: bool,
 ) -> Record {
     let topo = Topology::from_played(p, played);
     let f = features(prem, &topo);
@@ -166,14 +167,16 @@ pub fn record_for(
     let raw_pool_sizes: Vec<usize> = pools.iter().map(Vec::len).collect();
 
     let r = realise_greedy(&topo, prem, &pools, max_steps);
-    // `best_score` only applies where greedy proved feasibility (Realized); the
-    // capped-clingo optimise then refines greedy's fill upward. On Exhausted /
-    // BudgetHit there is no fill to refine — leave it null (those rows are
-    // censored targets, modelled by label, not score).
+    // `best_score` (the capped-clingo refinement of greedy's fill) only applies on
+    // Realized, and only when `optimise` is set — the `#maximize` is intractable in
+    // the bag-saturated high-m regime (research/0006), so it is opt-in. On
+    // Exhausted / BudgetHit there is no fill to refine — null (censored targets,
+    // modelled by label not score).
     let (label, score, best_score) = match &r.outcome {
         Outcome::Realized(fill) => {
-            let best = best_achievable(&topo, prem, &pools, &fill.words, fill.score, cap);
-            ("Realized", Some(fill.score), Some(best))
+            let best = optimise
+                .then(|| best_achievable(&topo, prem, &pools, &fill.words, fill.score, cap));
+            ("Realized", Some(fill.score), best)
         }
         Outcome::Exhausted => ("Exhausted", None, None),
         Outcome::BudgetHit => ("BudgetHit", None, None),
@@ -204,6 +207,7 @@ pub fn run(
     family: Family,
     max_steps: usize,
     cap: usize,
+    optimise: bool,
     words: &WordList,
 ) -> Vec<Record> {
     assert!(family != Family::Geometric, "the harness needs a convertible family");
@@ -213,7 +217,7 @@ pub fn run(
         .supports
         .iter()
         .enumerate()
-        .map(|(i, pl)| record_for(seed, i, p, &prem, pl, words, max_steps, cap))
+        .map(|(i, pl)| record_for(seed, i, p, &prem, pl, words, max_steps, cap, optimise))
         .collect()
 }
 

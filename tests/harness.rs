@@ -101,7 +101,7 @@ fn record_for_runs_the_full_pipeline() {
 
     // Tiny dictionary: only AB realises the opener so the vertical can cross 'A'.
     let words = WordList::from_lines(["AB", "XY", "CAT", "DAB"], &[2, 3]);
-    let rec = record_for(7, 0, &p, &prem, &played, &words, 1000, 300);
+    let rec = record_for(7, 0, &p, &prem, &played, &words, 1000, 300, true);
 
     assert_eq!(rec.label, "Realized");
     assert_eq!(rec.score, Some(114), "AB + DAB, same as the solve reference");
@@ -110,6 +110,20 @@ fn record_for_runs_the_full_pipeline() {
     // The achievable target is the clingo-maxed fill, never below greedy.
     let best = rec.best_score.expect("realized → achievable target");
     assert!(best >= 114, "achievable {best} must not undercut greedy 114");
+}
+
+#[test]
+fn opt_out_skips_the_clingo_best_score() {
+    let p = Params::new(15, 2, 2);
+    let prem = Premiums::standard();
+    let blocks = vec![bb(&[(7, 7), (7, 8)]), bb(&[(6, 7), (8, 7)])];
+    let support = blocks.iter().fold(Bb::ZERO, |a, b| a.or(*b));
+    let played = Played { support, blocks };
+    let words = WordList::from_lines(["AB", "XY", "CAT", "DAB"], &[2, 3]);
+    // optimise=false: greedy still realises, but no clingo #maximize is run.
+    let rec = record_for(7, 0, &p, &prem, &played, &words, 1000, 300, false);
+    assert_eq!(rec.score, Some(114));
+    assert_eq!(rec.best_score, None, "best_score is opt-in");
 }
 
 #[test]

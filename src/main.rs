@@ -25,7 +25,7 @@ fn main() {
     // Flags that take a following value.
     const VALUE_FLAGS: &[&str] = &[
         "--max-depth", "--samples", "--seed", "--max-attempts", "--dict", "--dataset",
-        "--max-steps", "--cap",
+        "--max-steps", "--cap", "--batch",
     ];
     let mut positional: Vec<&String> = Vec::new();
     let mut skip_next = false;
@@ -94,9 +94,12 @@ fn main() {
         let calibrate = args.iter().any(|a| a == "--calibrate");
         let cap = flag_val(&args, "--cap").and_then(|s| s.parse().ok()).unwrap_or(300);
         let resolve_budget_hit = args.iter().any(|a| a == "--resolve-budget-hit");
+        let clingo_realise = args.iter().any(|a| a == "--clingo-realise");
+        let batch = flag_val(&args, "--batch").and_then(|s| s.parse().ok()).unwrap_or(3);
+        let best_score = args.iter().any(|a| a == "--best-score");
         run_sampler(
             &p, n_samples, seed, max_attempts, bias, family, emit, realise, &dict, dataset,
-            max_steps, calibrate, cap, resolve_budget_hit,
+            max_steps, calibrate, cap, resolve_budget_hit, clingo_realise, batch, best_score,
         );
         return;
     }
@@ -161,6 +164,9 @@ fn run_sampler(
     calibrate: bool,
     cap: usize,
     resolve_budget_hit: bool,
+    clingo_realise: bool,
+    batch: usize,
+    best_score: bool,
 ) {
     let prem = Premiums::for_board(p.n);
     let bias_name = match bias {
@@ -282,17 +288,18 @@ fn run_sampler(
             }
         };
         println!(
-            "\nbuilding dataset over {} supports (max_steps={}, cap={}) ...",
+            "\nbuilding dataset over {} supports (max_steps={}, cap={}, best_score={}) ...",
             report.supports.len(),
             max_steps,
-            cap
+            cap,
+            best_score
         );
         let start = std::time::Instant::now();
         let records: Vec<_> = report
             .supports
             .iter()
             .enumerate()
-            .map(|(i, pl)| record_for(seed, i, p, &prem, pl, &words, max_steps, cap))
+            .map(|(i, pl)| record_for(seed, i, p, &prem, pl, &words, max_steps, cap, best_score))
             .collect();
         let count = |label: &str| records.iter().filter(|r| r.label == label).count();
         match std::fs::write(&path, dataset_json(&records)) {
@@ -314,7 +321,7 @@ fn run_sampler(
     }
 
     if realise {
-        realise_top(p, scored.first().map(|(_, _, pl)| *pl), dict);
+        realise_top(p, scored.first().map(|(_, _, pl)| *pl), dict, clingo_realise, batch, cap);
     }
 }
 
@@ -420,13 +427,19 @@ fn run_calibration(
 }
 
 /// Realise the top-ranked clean support into actual CSW21 words with a real
-/// score, using the bag-tracking greedy filler, and print the game.
+/// score, using the bag-tracking greedy filler, and print the game. With
+/// `clingo`, use the incremental CP realiser (`solve::realise`, feasibility mode,
+/// batches of `batch`) instead — the path for the bag-saturated high-m regime
+/// where greedy's DFS censors (see research/0006).
 fn realise_top(
     p: &Params,
     top: Option<&scrabble_support::sample::Played>,
     dict: &str,
+    clingo: bool,
+    batch: usize,
+    pool_cap: usize,
 ) {
-    use scrabble_support::solve::realise_greedy;
+    use scrabble_support::solve::{realise, realise_greedy};
     use scrabble_support::topology::Topology;
     use scrabble_support::words::WordList;
 
@@ -434,7 +447,10 @@ fn realise_top(
         return;
     };
     let topo = Topology::from_played(p, pl);
-    let words = match WordList::load(dict, &[p.k, p.k + 1]) {
+    // The crossing family has word lengths K..=N — load them all (the old K,K+1
+    // load was for the tree family and silently empties higher-length pools).
+    let lengths: Vec<usize> = (p.k..=p.n).collect();
+    let words = match WordList::load(dict, &lengths) {
         Ok(w) => w,
         Err(e) => {
             eprintln!("could not load dictionary {dict}: {e}");
@@ -447,6 +463,32 @@ fn realise_top(
         .iter()
         .map(|t| words.of_len(t.word.length).to_vec())
         .collect();
+
+    if clingo {
+        println!(
+            "\nrealising top support with incremental clingo (batch={batch}, pool_cap={pool_cap}) against {dict} ..."
+        );
+        let t0 = std::time::Instant::now();
+        // Feasibility mode (optimize=false), generous retry budget. pool_cap=0 is
+        // uncapped (grounds the full ~34k-word pools); a cap shrinks the ground
+        // program at the risk of dropping the only feasible word.
+        let fill = realise(&topo, &prem, &pools, batch, pool_cap, 1_000_000, false);
+        match fill {
+            Some(f) => {
+                println!("found a valid fill — score {} ({:.2?})", f.score, t0.elapsed());
+                for (i, w) in f.words.iter().enumerate() {
+                    let tag = if f.blanks[i].is_empty() {
+                        String::new()
+                    } else {
+                        format!("  (blanks at {:?})", f.blanks[i])
+                    };
+                    println!("  turn {:2}: {}{}", i + 1, w, tag);
+                }
+            }
+            None => println!("NO FILL within retry budget ({:.2?})", t0.elapsed()),
+        }
+        return;
+    }
 
     println!("\nrealising top support against {dict} ...");
     let r = realise_greedy(&topo, &prem, &pools, 1_000_000);
