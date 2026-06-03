@@ -45,6 +45,18 @@ There is no escaping it: the one quantity worth modelling is the one the weak so
    so feature-importance against them is clean. Treat achievable-score and the lexical tax as
    *secondary, solver-tied* observations.
 
+   > **Amendment (2026-06, research/0003 + 0004): achievable score is now the *primary* target.**
+   > The analytic ceiling turned out to be a near-closed-form of the premium features (R²=0.996,
+   > `0002`) — information-free as a regression target, kept only as a cheap *input feature*. The
+   > lexical tax (= ceiling − achievable) inherits both the ceiling's optimism and the solver's bias
+   > and *mis*-steers (it flags `max_word_mult` as the top thing to *avoid*, when achievable says
+   > chase it — `0003`). Achievable score is what the outer loop actually needs, and the two fears
+   > behind making it secondary both dissolved: (a) solver-dependence — the harness now logs the
+   > clingo-**maxed** `best_score` (`calibrate::best_achievable`), and the true post-blank gain over
+   > greedy is only ~4.6% (`0004`), so the target is barely solver-tied; (b) bias orthogonality —
+   > greedy's bias is ~orthogonal to structure (`0002` confound check). **Model achievable
+   > (`best_score`) as primary; keep the ceiling as an input feature, not a target.**
+
 3. **Calibrate the bias; don't hand-wave it.** On a small subset (~100 supports) run an expensive
    exact / optimal oracle (the clingo `solve`/`realise` feasibility path exists; a true max-score
    solver for a handful) and *measure* greedy's false-UNSAT rate and its score gap-to-optimal.
