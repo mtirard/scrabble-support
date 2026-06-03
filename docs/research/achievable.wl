@@ -10,8 +10,8 @@
      for m in 4 5 6 7 8; do for b in sparse dense; do
        supports 15 7 $m --crossing --$b --samples 16 --seed $((m*7+3)) \
          --max-attempts 120000 --dataset build/datasets/cross_m${m}_${b}.json \
-         --max-steps 500000 --cap 300
-     done; done
+         --max-steps 500000 --cap 300 --best-score
+     done; done   # --best-score logs the clingo-maxed target; omit it for greedy-only (high m)
    Then: wolframscript -file docs/research/achievable.wl *)
 
 dir = "/Users/mtirard/Developer/scrabble-support/build/datasets";
