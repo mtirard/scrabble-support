@@ -4,7 +4,8 @@
 
 use scrabble_support::premium::Premiums;
 use scrabble_support::solve::{
-    realise, realise_greedy, realise_greedy_restart, solve, Outcome, RestartCfg,
+    realise, realise_greedy, realise_greedy_restart, realise_hybrid, solve, HybridCfg, Outcome,
+    RestartCfg,
 };
 use scrabble_support::topology::{Overlap, Topology, Turn, Word};
 
@@ -366,4 +367,122 @@ fn restart_with_zero_budget_is_censored_not_exhausted() {
 
     let r = realise_greedy_restart(&topo, &prem, &pools, 0, &cfg);
     assert!(matches!(r.outcome, Outcome::BudgetHit), "no budget → censored, not a negative");
+}
+
+/// The doubly-pinned weave of `filler_pins_a_word_against_every_overlap`: T4 reuses
+/// (9,4)=R and (9,6)=E. The hybrid commits the prefix (T1–T3) greedily and hands the
+/// last fail-first turn (T4) to Clingo, which must pin RYE against both crossings.
+fn double_pin_topology() -> Topology {
+    Topology {
+        n: 15,
+        k: 1,
+        m: 4,
+        turns: vec![
+            opener('H', 7, 4, 3),
+            crossing(2, 'V', 7, 4, 3, 1, 1, 1),
+            crossing(3, 'V', 7, 6, 3, 1, 1, 3),
+            Turn {
+                id: 4,
+                word: Word {
+                    direction: 'H',
+                    row: 9,
+                    col: 4,
+                    length: 3,
+                    overlaps: vec![
+                        Overlap { index: 1, cross_turn: 2, cross_index: 3 }, // (9,4)=R
+                        Overlap { index: 3, cross_turn: 3, cross_index: 3 }, // (9,6)=E
+                    ],
+                },
+            },
+        ],
+    }
+}
+
+#[test]
+fn hybrid_solves_the_tail_with_clingo() {
+    let prem = Premiums::standard();
+    let topo = double_pin_topology();
+    let pools = vec![pool(&["BCD"]), pool(&["BAR"]), pool(&["DOE"]), pool(&["RYA", "QYE", "RYE"])];
+    let cfg = HybridCfg { restart: RestartCfg { seed: 1, temp: 6.0, cap: 1000 }, tail_size: 1, pool_cap: 0, prefix_hardest_first: false };
+
+    let fill = realise_hybrid(&topo, &prem, &pools, 100_000, &cfg).into_fill().expect("a valid fill");
+    assert_eq!(
+        fill.words,
+        vec!["BCD", "BAR", "DOE", "RYE"].into_iter().map(String::from).collect::<Vec<_>>(),
+        "Clingo's tail solve must pin RYE against both the R and E crossings"
+    );
+}
+
+/// An empty prefix (`tail_size >= n`) is the degenerate pure-Clingo case: a single
+/// complete solve decides it. On an unsatisfiable topology (X != A at the crossing)
+/// that is a *real* support `Exhausted` — the one true negative the hybrid can emit.
+#[test]
+fn hybrid_empty_prefix_exhausts_on_unsat() {
+    let prem = Premiums::standard();
+    let topo = two_way_topology();
+    let pools = vec![pool(&["XY"]), pool(&["CAT"])];
+    let cfg = HybridCfg { restart: RestartCfg { seed: 1, temp: 6.0, cap: 1000 }, tail_size: 2, pool_cap: 0, prefix_hardest_first: false };
+
+    let r = realise_hybrid(&topo, &prem, &pools, 100_000, &cfg);
+    assert!(matches!(r.outcome, Outcome::Exhausted), "empty prefix + UNSAT tail = a support negative");
+}
+
+/// With a *non-empty* prefix, a UNSAT tail certifies only *this prefix* (B
+/// semantics) — never the support. The realiser re-seeds and, finding no fix (the
+/// lone opener can't agree with the crossing), spends its budget and returns the
+/// censored `BudgetHit`, *not* a false `Exhausted`.
+#[test]
+fn hybrid_tail_unsat_under_a_prefix_is_censored() {
+    let prem = Premiums::standard();
+    let topo = two_way_topology();
+    let pools = vec![pool(&["XY"]), pool(&["CAT"])];
+    let cfg = HybridCfg { restart: RestartCfg { seed: 1, temp: 6.0, cap: 1000 }, tail_size: 1, pool_cap: 0, prefix_hardest_first: false };
+
+    let r = realise_hybrid(&topo, &prem, &pools, 20, &cfg);
+    assert!(matches!(r.outcome, Outcome::BudgetHit), "per-prefix UNSAT must never escalate to a support negative");
+    assert!(r.effort.restarts > 0, "it re-seeded the prefix on each tail-UNSAT");
+}
+
+/// The hybrid is fully reproducible from its seed: same `HybridCfg` → identical fill.
+/// The randomised prefix draw (AE vs JZ) decides which crossing word the Clingo tail
+/// then completes (BAB vs AJA), so determinism must hold end-to-end.
+#[test]
+fn hybrid_is_seed_deterministic() {
+    let prem = Premiums::standard();
+    let topo = two_way_topology();
+    let pools = vec![pool(&["AE", "JZ"]), pool(&["AJA", "BAB"])];
+    let cfg = HybridCfg { restart: RestartCfg { seed: 999, temp: 12.0, cap: 1000 }, tail_size: 1, pool_cap: 0, prefix_hardest_first: false };
+
+    let a = realise_hybrid(&topo, &prem, &pools, 100_000, &cfg).into_fill().expect("fill");
+    let b = realise_hybrid(&topo, &prem, &pools, 100_000, &cfg).into_fill().expect("fill");
+    assert_eq!(a.words, b.words, "same seed → same prefix draw → same fill");
+    assert_eq!(a.blanks, b.blanks);
+    assert_eq!(a.score, b.score);
+    let valid = a.words == ["JZ", "AJA"] || a.words == ["AE", "BAB"];
+    assert!(valid, "must land on a real crossing-agreeing fill, got {:?}", a.words);
+}
+
+/// The Clingo tail inherits the prefix's *depleted* bag and remaining blank budget.
+/// The opener QI spends the bag's only Q; the tail word QIS then needs another Q it
+/// cannot draw, so the joint solve must spend a blank on it — and the score charges
+/// that blanked Q at zero (125, identical to the single-shot `solve` of the same
+/// instance).
+#[test]
+fn hybrid_tail_inherits_depleted_bag_and_blanks() {
+    let prem = Premiums::standard();
+    let topo = Topology {
+        n: 15,
+        k: 2,
+        m: 2,
+        turns: vec![opener('H', 7, 7, 2), crossing(2, 'V', 6, 8, 3, 2, 1, 2)],
+    };
+    let pools = vec![pool(&["QI"]), pool(&["QIS"])];
+    let cfg = HybridCfg { restart: RestartCfg { seed: 1, temp: 6.0, cap: 1000 }, tail_size: 1, pool_cap: 0, prefix_hardest_first: false };
+
+    let fill = realise_hybrid(&topo, &prem, &pools, 100_000, &cfg)
+        .into_fill()
+        .expect("feasible by spending one blank in the tail");
+    let n_blanks: usize = fill.blanks.iter().map(Vec::len).sum();
+    assert_eq!(n_blanks, 1, "the prefix used the one Q; the tail must blank its Q");
+    assert_eq!(fill.score, 125);
 }

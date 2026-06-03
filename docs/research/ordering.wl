@@ -121,3 +121,46 @@ If[restartHave,
  rescued = Count[Range[Length[allre]], i_ /; (! real[ffAll[[i]]] && real[allre[[i]]])];
  Print["new feasibility witnesses (restart realises, fail-first censors): ", rescued],
  Print["\n(restart comparison skipped — generate rate_restart_m*.json; see header)"]];
+
+(* --- (4) greedy-prefix -> clingo-tail hybrid (research/0010). Greedy commits the
+   first n-REALISE_TAIL fail-first turns under the restart engine's randomized value
+   ordering, then Clingo solves the bag-depleted tail jointly; tail-UNSAT re-seeds the
+   prefix. Compared against *restart* (the baseline to beat, not fail-first). Generate:
+
+     for m in 12 13 14; do s=$((m*7+3));
+       REALISE_ORDER=hybrid REALISE_HYBRID_PREFIX=failfirst REALISE_SEED=1 REALISE_TAIL=3 \
+         REALISE_RESTART_T=6 REALISE_RESTART_CAP=50000 \
+         supports 15 7 $m --crossing --sparse --samples 24 --seed $s \
+         --max-attempts 500000 --max-steps 300000 \
+         --dataset build/realizability/rate_hybridT3_m${m}.json
+     done
+
+   Index-aligned to rate_restart_m*.json (same sampler seed). NEGATIVE RESULT: a net
+   loss vs restart, driven by a -4 regression at the target m=14. --- *)
+hybridHave = AllTrue[ms, FileExistsQ[FileNameJoin[{dir, "rate_hybridT3_m" <> ToString[#] <> ".json"}]] &];
+If[hybridHave,
+ Print["\ngreedy-prefix -> clingo-tail hybrid vs restart (research/0010, tail=3):"];
+ Print["  m   restart    hybrid     gained  regressed"];
+ htot = <|"re" -> 0, "hy" -> 0, "g" -> 0, "r" -> 0, "n" -> 0|>;
+ Do[Module[{re = load["restart", m], hy = load["hybridT3", m], rr, hr, g, rg},
+    rr = Count[re, _?real]; hr = Count[hy, _?real];
+    g = Count[Range[Length[re]], i_ /; (! real[re[[i]]] && real[hy[[i]]])];
+    rg = Count[Range[Length[re]], i_ /; (real[re[[i]]] && ! real[hy[[i]]])];
+    htot["re"] += rr; htot["hy"] += hr; htot["g"] += g; htot["r"] += rg; htot["n"] += Length[re];
+    Print["  ", m, "   ", rr, "/", Length[re], "        ", hr, "/", Length[hy],
+      "       +", g, "      -", rg]],
+   {m, ms}];
+ Print["  ----------------------------------------------"];
+ pct1[a_, b_] := With[{q = Round[1000 a/b]},
+    ToString[Quotient[q, 10]] <> "." <> ToString[Mod[q, 10]] <> "%"];
+ Print["  all  ", htot["re"], "/", htot["n"], "       ", htot["hy"], "/", htot["n"],
+   "      +", htot["g"], "      -", htot["r"],
+   "   (restart ", pct1[htot["re"], htot["n"]], " vs hybrid ", pct1[htot["hy"], htot["n"]], ")"];
+ (* The diagnosis: at m=14 the censored hybrid supports show ~300k backtracks with only
+    a handful of restarts -> the greedy *prefix* (n-3 turns) thrashes the whole budget
+    and rarely reaches the clingo tail. Median restart count over m=14 censored: *)
+ hy14cens = Select[load["hybridT3", 14], ! real[#] &];
+ Print["\nm=14 hybrid: ", Count[load["hybridT3", 14], _?real], "/24 realised; ",
+   "censored supports' restart counts (median ",
+   Round[Median[N[#["effort"]["restarts"] & /@ hy14cens]]], "): the prefix eats the budget"],
+ Print["\n(hybrid comparison skipped — generate rate_hybridT3_m*.json; see header)"]];

@@ -634,6 +634,26 @@ fn pin_pool(turn: &Turn, words: &[String], pools: &[Vec<String>]) -> Vec<String>
 /// high-freedom turns are spent — the opposite of tree/id order, which commits
 /// the unconstrained opener first and only reaches the hard turns deep in the DFS.
 fn fail_first_order(topo: &Topology) -> Vec<usize> {
+    constrained_order(topo, true)
+}
+
+/// The *least*-constrained-first dependency-respecting order — fail-first's mirror.
+/// It commits the high-freedom turns (short words, few overlaps) first and lets the
+/// long/hub turns pile up at the end, where the bag is most depleted. The hybrid
+/// realiser ([`realise_hybrid`]) uses it as the *prefix* order so the genuinely-hard
+/// turns land in the Clingo *tail* — the opposite of what fail-first wants, because
+/// a complete joint solver, not greedy's chronological backtracking, is what should
+/// own the constrained near-exact-anagram tail.
+fn easy_first_order(topo: &Topology) -> Vec<usize> {
+    constrained_order(topo, false)
+}
+
+/// A static, dependency-respecting visitation order (turn indices), every turn after
+/// all its overlap parents. Among the ready turns it takes the most constrained
+/// (`hardest_first`, fail-first — longest word, then most overlaps) or the least
+/// constrained (`!hardest_first`, the hybrid prefix order); ties break on lowest
+/// index for determinism either way.
+fn constrained_order(topo: &Topology, hardest_first: bool) -> Vec<usize> {
     let n = topo.turns.len();
     // Unplaced-parent count per turn and the children each turn unlocks. Overlaps
     // point to earlier turns by id, but this tracks the dependency explicitly and
@@ -660,11 +680,15 @@ fn fail_first_order(topo: &Topology) -> Vec<usize> {
     let mut order = Vec::with_capacity(n);
     let mut ready: Vec<usize> = (0..n).filter(|&i| remaining[i] == 0).collect();
     while order.len() < n {
-        // Most constrained ready turn; tie-break on lowest index for determinism.
+        // Pick the ready turn at the constrainedness extreme; tie-break lowest index.
         let pos = ready
             .iter()
             .enumerate()
-            .max_by(|&(_, &a), &(_, &b)| key(a).cmp(&key(b)).then(b.cmp(&a)))
+            .max_by(|&(_, &a), &(_, &b)| {
+                let ord = key(a).cmp(&key(b));
+                let ord = if hardest_first { ord } else { ord.reverse() };
+                ord.then(b.cmp(&a))
+            })
             .map(|(pos, _)| pos)
             .expect("a connected topology has a ready turn until all are placed");
         let i = ready.swap_remove(pos);
@@ -811,6 +835,15 @@ pub fn realise_greedy(
     //                first axis (value ordering) we randomise; aimed at the heavy-
     //                tailed m≥12 censoring (research/0009). Knobs: `REALISE_SEED`,
     //                `REALISE_RESTART_T` (temperature), `REALISE_RESTART_CAP`.
+    //   `hybrid`   — greedy-prefix → Clingo-tail (handoff B; witness-only): greedy
+    //                commits the first `n−REALISE_TAIL` fail-first turns under the
+    //                restart engine's randomised value ordering, then Clingo solves
+    //                the bag-depleted tail jointly. Tail-UNSAT re-seeds the prefix.
+    //                Knobs: the `restart` set plus `REALISE_TAIL` (tail turns),
+    //                `REALISE_TAIL_CAP` (per-tail-turn pool cap, 0 = uncapped), and
+    //                `REALISE_HYBRID_PREFIX` (default `failfirst`; `easyfirst` defers
+    //                the hard turns into the Clingo tail — a worse variant, 0010).
+    //                A *negative result* at m=14 (research/0010); kept as a probe.
     //   default    — static fail-first (most-constrained by length/overlaps; the
     //                `0007` win, score-invariant at m≤8 so the predictor is safe).
     match std::env::var("REALISE_ORDER").as_deref() {
@@ -821,6 +854,7 @@ pub fn realise_greedy(
         Ok("dynamic") => realise_greedy_fc(topo, prem, pools, max_steps, true),
         Ok("fc") => realise_greedy_fc(topo, prem, pools, max_steps, false),
         Ok("restart") => realise_greedy_restart(topo, prem, pools, max_steps, &restart_cfg()),
+        Ok("hybrid") => realise_hybrid(topo, prem, pools, max_steps, &hybrid_cfg()),
         _ => realise_greedy_ordered(topo, prem, pools, max_steps, &fail_first_order(topo)),
     }
 }
@@ -849,6 +883,23 @@ fn restart_cfg() -> RestartCfg {
         seed: parse("REALISE_SEED", 0x5EED_5EED_5EED_5EED),
         temp: parse("REALISE_RESTART_T", 6.0),
         cap: parse("REALISE_RESTART_CAP", 50_000),
+    }
+}
+
+/// The hybrid config from the environment: the restart knobs plus `REALISE_TAIL`
+/// (tail turns, default 3) and `REALISE_TAIL_CAP` (per-tail-turn pool cap, default
+/// 0 = uncapped).
+fn hybrid_cfg() -> HybridCfg {
+    fn parse<T: std::str::FromStr>(k: &str, default: T) -> T {
+        std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(default)
+    }
+    HybridCfg {
+        restart: restart_cfg(),
+        tail_size: parse("REALISE_TAIL", 3),
+        pool_cap: parse("REALISE_TAIL_CAP", 0),
+        // Default fail-first (the better variant — research/0010: easy-first strands
+        // the long words at a depleted bag); `REALISE_HYBRID_PREFIX=easyfirst` opts in.
+        prefix_hardest_first: std::env::var("REALISE_HYBRID_PREFIX").as_deref() != Ok("easyfirst"),
     }
 }
 
@@ -927,6 +978,216 @@ pub fn realise_greedy_restart(
     }
 }
 
+/// Tunable knobs for the hybrid realiser ([`realise_hybrid`]). `restart` drives the
+/// greedy prefix's randomised value ordering and the re-seed schedule
+/// (research/0009); `tail_size` is how many trailing fail-first turns Clingo solves
+/// jointly; `pool_cap` caps each tail turn's candidate pool (0 = uncapped) as a
+/// grounding guard. `pub` so tests construct it directly (no process-global env).
+#[derive(Clone, Copy, Debug)]
+pub struct HybridCfg {
+    pub restart: RestartCfg,
+    pub tail_size: usize,
+    pub pool_cap: usize,
+    /// Prefix visitation order: `true` = fail-first (hard turns committed greedily,
+    /// easy turns to Clingo — the naive cut), `false` = easy-first (the hybrid's
+    /// natural order: hard turns deferred *into* the Clingo tail).
+    pub prefix_hardest_first: bool,
+}
+
+/// Solve the hybrid *tail* — the `tail` turns (real turn indices, the suffix of the
+/// fail-first order) — jointly with Clingo, given the greedy prefix's committed
+/// `words` (indexed by turn idx), the remaining bag `remcap`, and blank `budget`.
+/// Each tail turn is pinned by every overlap whose parent is in the prefix (a
+/// committed letter) and shares an in-solve crossing edge with every overlap whose
+/// parent is also in the tail. Feasibility-only — no `#maximize` (ADR-0003's wall;
+/// we want a witness, not the optimum) — with the per-turn pool capped to `pool_cap`
+/// (0 = no cap) as a grounding guard. The depleted bag collapses the feasible pools,
+/// so the joint per-letter `#sum ≤ bag+blanks` cover is the binding constraint —
+/// exactly where Clingo's joint propagation beats greedy's chronological tail
+/// thrashing. Returns the chosen word and blank positions per tail turn (in `tail`
+/// order), or `None` if the tail is UNSAT under this prefix.
+#[allow(clippy::too_many_arguments)]
+fn solve_tail(
+    topo: &Topology,
+    prem: &Premiums,
+    pools: &[Vec<String>],
+    tail: &[usize],
+    words: &[String],
+    remcap: &[u32; 26],
+    budget: u32,
+    pool_cap: usize,
+) -> Option<(Vec<String>, Vec<Vec<usize>>)> {
+    let tail_ids: std::collections::HashSet<usize> =
+        tail.iter().map(|&i| topo.turns[i].id).collect();
+    let turns: Vec<&Turn> = tail.iter().map(|&i| &topo.turns[i]).collect();
+
+    let mut pools_b: Vec<Vec<String>> = Vec::with_capacity(turns.len());
+    let mut edges: Vec<Edge> = Vec::new();
+    for turn in &turns {
+        let raw = &pools[turn.id - 1];
+        let mut pins: Vec<(usize, u8)> = Vec::new();
+        for o in &turn.word.overlaps {
+            if tail_ids.contains(&o.cross_turn) {
+                // Parent also in the tail: an in-solve letter-agreement edge.
+                edges.push((turn.id, o.index, o.cross_turn, o.cross_index));
+            } else {
+                // Parent committed in the prefix: pin its crossing letter.
+                let parent = &words[o.cross_turn - 1];
+                pins.push((o.index - 1, parent.as_bytes()[o.cross_index - 1]));
+            }
+        }
+        let pinned: Vec<String> = if pins.is_empty() {
+            raw.clone()
+        } else {
+            filter_candidates(raw, &pins).iter().map(|w| w.to_string()).collect()
+        };
+        // Drop words whose new-tile demand alone overflows the residual bag beyond
+        // the blank budget: provably in no solution (sound, unlike a score cap —
+        // ADR-0003 — which would discard the low-scoring leftover-tile words the
+        // tail needs). The depleted bag makes this collapse the pool hard, keeping
+        // Clingo's grounding small (ADR-0002).
+        let mut pool: Vec<String> =
+            feasible_filter(turn, &pinned, remcap, budget).into_iter().map(|i| pinned[i].clone()).collect();
+        let n_before = pool.len();
+        if cap_pool(turn, prem, &mut pool, pool_cap) && std::env::var("REALISE_TRACE").is_ok() {
+            eprintln!("  tail turn {} pool capped {} -> {}", turn.id, n_before, pool.len());
+        }
+        pools_b.push(pool);
+    }
+
+    let program = build_program(&turns, &pools_b, prem, remcap, budget, &edges, &[], false);
+    let choice = solve_choices(&program, false)?;
+
+    let tail_words: Vec<String> =
+        turns.iter().enumerate().map(|(k, t)| pools_b[k][choice[&t.id]].clone()).collect();
+    let tail_blanks = place_blanks(&turns, prem, &tail_words, remcap);
+    Some((tail_words, tail_blanks))
+}
+
+/// Realise via the **greedy-prefix → Clingo-tail hybrid** (handoff B; witness-only).
+/// Greedy commits the first `n − tail_size` turns of the fail-first order under the
+/// restart engine's Gumbel-perturbed hardest-first value ordering; the remaining
+/// `tail_size` turns — the bag-depleted near-exact-anagram tail where greedy's
+/// chronological backtracking thrashes — are handed to Clingo as one joint,
+/// feasibility-only solve ([`solve_tail`]). Tail-SAT → a witness fill. Tail-UNSAT →
+/// re-seed the prefix (a fresh randomised order, hence a fresh prefix and a fresh
+/// tail) and retry, until the `max_steps` budget is spent.
+///
+/// Honest labels (B semantics): a tail-UNSAT certifies only that *this prefix* admits
+/// no completion, never the support — so it is never escalated to `Exhausted`; the
+/// censored verdict stays `BudgetHit`. The one true negative the hybrid *can* emit is
+/// a **prefix** `Exhausted`: if the greedy prefix search itself exhausts with no
+/// feasible commitment, no completion can exist, so the support is infeasible. Effort
+/// is summed across restarts; `restarts` counts re-seeds (tail-UNSAT + prefix budget
+/// hits). Composes with research/0009: the prefix *is* the restart engine.
+pub fn realise_hybrid(
+    topo: &Topology,
+    prem: &Premiums,
+    pools: &[Vec<String>],
+    max_steps: usize,
+    cfg: &HybridCfg,
+) -> Realization {
+    let order =
+        if cfg.prefix_hardest_first { fail_first_order(topo) } else { easy_first_order(topo) };
+    let n = order.len();
+    let t = cfg.tail_size.min(n);
+    let prefix_len = n - t;
+    let tail: Vec<usize> = order[prefix_len..].to_vec();
+    let trace = std::env::var("REALISE_TRACE").is_ok();
+    let t0 = std::time::Instant::now();
+
+    // Merge a tail solution into a (partial) prefix fill and assemble.
+    let finish = |mut words: Vec<String>, mut blanks: Vec<Vec<usize>>, tw: Vec<String>, tb: Vec<Vec<usize>>| {
+        for (k, &i) in tail.iter().enumerate() {
+            words[i] = tw[k].clone();
+            blanks[i] = tb[k].clone();
+        }
+        assemble(topo, prem, words, blanks)
+    };
+
+    // Degenerate empty prefix: nothing to randomise, so a single complete Clingo
+    // solve over the whole topology decides it (SAT → witness, UNSAT → a real
+    // support `Exhausted`). Re-seeding would only repeat the identical solve.
+    if prefix_len == 0 {
+        let effort = Effort { wall_ns: t0.elapsed().as_nanos(), ..Default::default() };
+        let blank = vec![String::new(); n];
+        return match solve_tail(topo, prem, pools, &tail, &blank, &bag_caps(), BLANKS, cfg.pool_cap) {
+            Some((tw, tb)) => Realization {
+                outcome: Outcome::Realized(finish(blank, vec![Vec::new(); n], tw, tb)),
+                effort,
+            },
+            None => Realization { outcome: Outcome::Exhausted, effort },
+        };
+    }
+
+    // Effort snapshot; takes the accumulators as args so it captures only `t0`.
+    let effort = |steps, backtracks, deepest_dead_end, restarts| Effort {
+        steps,
+        backtracks,
+        deepest_dead_end,
+        restarts,
+        wall_ns: t0.elapsed().as_nanos(),
+    };
+
+    let mut rng = Rng::new(cfg.restart.seed);
+    let mut total_steps = 0usize;
+    let mut total_backtracks = 0usize;
+    let mut deepest_dead_end = 0usize;
+    let mut restarts = 0usize;
+
+    loop {
+        let remaining = max_steps.saturating_sub(total_steps);
+        if remaining == 0 {
+            return Realization {
+                outcome: Outcome::BudgetHit,
+                effort: effort(total_steps, total_backtracks, deepest_dead_end, restarts),
+            };
+        }
+        let this_cap = cfg.restart.cap.min(remaining).max(1);
+        let (pfx, eff) = realise_greedy_prefix(
+            topo, prem, pools, this_cap, &order, prefix_len, Some(&mut rng), cfg.restart.temp,
+        );
+        total_steps += eff.steps;
+        total_backtracks += eff.backtracks;
+        deepest_dead_end = deepest_dead_end.max(eff.deepest_dead_end);
+
+        match pfx {
+            // The prefix search completed with no feasible commitment: no completion
+            // can exist, so the support is infeasible — a true negative.
+            PrefixOutcome::Exhausted => {
+                return Realization {
+                    outcome: Outcome::Exhausted,
+                    effort: effort(total_steps, total_backtracks, deepest_dead_end, restarts),
+                };
+            }
+            // The prefix DFS hit its per-attempt cap; re-seed and try again.
+            PrefixOutcome::BudgetHit => {
+                restarts += 1;
+                if trace {
+                    eprintln!("hybrid restart {restarts}: prefix budget-hit ({} steps)", eff.steps);
+                }
+            }
+            PrefixOutcome::Done { words, blanks, remcap, budget } => {
+                match solve_tail(topo, prem, pools, &tail, &words, &remcap, budget, cfg.pool_cap) {
+                    Some((tw, tb)) => {
+                        return Realization {
+                            outcome: Outcome::Realized(finish(words, blanks, tw, tb)),
+                            effort: effort(total_steps, total_backtracks, deepest_dead_end, restarts),
+                        };
+                    }
+                    // Per-prefix UNSAT (not a support negative — B semantics): re-seed.
+                    None => {
+                        restarts += 1;
+                        if trace {
+                            eprintln!("hybrid restart {restarts}: tail UNSAT");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The greedy bag-tracking DFS over a fixed turn-visitation `order` (turn indices;
 /// must be a valid topological order of the crossing graph so every turn's parents
 /// are committed before it), with deterministic hardest-first value ordering. See
@@ -941,24 +1202,41 @@ fn realise_greedy_ordered(
     realise_greedy_ordered_v(topo, prem, pools, max_steps, order, None, 0.0)
 }
 
-/// As [`realise_greedy_ordered`], but with an optional value-ordering `val_rng`:
-/// `None` is the deterministic hardest-first DFS; `Some` selects the Gumbel-
-/// perturbed value ordering at temperature `temp` (the engine of the restart
-/// realiser, [`realise_greedy_restart`]). The variable order is unchanged either
-/// way, so the search is complete in both modes (`Exhausted` stays a true negative).
-fn realise_greedy_ordered_v(
+/// The result of the greedy DFS run until `prefix_len` turns are committed — the
+/// engine shared by the full greedy realiser ([`realise_greedy_ordered_v`], which
+/// runs it to `prefix_len == n`) and the greedy *prefix* of the hybrid realiser
+/// ([`realise_hybrid`], which stops short and hands the residual to Clingo). `Done`
+/// carries the partial fill (committed words/blanks by turn index) plus the
+/// remaining bag and blank budget to continue the tail from.
+enum PrefixOutcome {
+    Done { words: Vec<String>, blanks: Vec<Vec<usize>>, remcap: [u32; 26], budget: u32 },
+    Exhausted,
+    BudgetHit,
+}
+
+/// Greedy bag-tracking DFS over `order[..prefix_len]` (a valid topological prefix of
+/// the crossing graph), hardest-first value ordering — deterministic (`val_rng =
+/// None`) or Gumbel-perturbed at temperature `temp` (`Some`). Stops the instant
+/// `prefix_len` turns are committed, returning the partial state; `prefix_len == n`
+/// realises the whole topology. `Exhausted` (the search completed with no feasible
+/// prefix) is value-ordering independent, hence a true negative either way;
+/// `BudgetHit` is the `max_steps` cutoff.
+#[allow(clippy::too_many_arguments)]
+fn realise_greedy_prefix(
     topo: &Topology,
     prem: &Premiums,
     pools: &[Vec<String>],
     max_steps: usize,
     order: &[usize],
+    prefix_len: usize,
     mut val_rng: Option<&mut Rng>,
     temp: f64,
-) -> Realization {
+) -> (PrefixOutcome, Effort) {
     let n = topo.turns.len();
+    let stop = prefix_len.min(n);
     let mut words: Vec<String> = vec![String::new(); n];
     let mut blanks: Vec<Vec<usize>> = vec![Vec::new(); n];
-    let mut frames: Vec<GFrame> = Vec::with_capacity(n);
+    let mut frames: Vec<GFrame> = Vec::with_capacity(stop);
     let mut remcap = bag_caps();
     let mut budget = BLANKS;
     let mut steps = 0usize;
@@ -967,7 +1245,7 @@ fn realise_greedy_ordered_v(
     let trace = std::env::var("REALISE_TRACE").is_ok();
     let t0 = std::time::Instant::now();
 
-    // Effort snapshot (restarts are always 0 — the greedy DFS has none).
+    // Effort snapshot (restarts are always 0 — a single DFS has none).
     let effort = |steps, backtracks, deepest_dead_end| Effort {
         steps,
         backtracks,
@@ -977,18 +1255,15 @@ fn realise_greedy_ordered_v(
     };
 
     loop {
-        if frames.len() == n {
-            return Realization {
-                outcome: Outcome::Realized(assemble(topo, prem, words, blanks)),
-                effort: effort(steps, backtracks, deepest_dead_end),
-            };
+        if frames.len() == stop {
+            return (
+                PrefixOutcome::Done { words, blanks, remcap, budget },
+                effort(steps, backtracks, deepest_dead_end),
+            );
         }
         steps += 1;
         if steps > max_steps {
-            return Realization {
-                outcome: Outcome::BudgetHit,
-                effort: effort(steps, backtracks, deepest_dead_end),
-            };
+            return (PrefixOutcome::BudgetHit, effort(steps, backtracks, deepest_dead_end));
         }
 
         let t = order[frames.len()];
@@ -1030,12 +1305,9 @@ fn realise_greedy_ordered_v(
             let mut f = match frames.pop() {
                 Some(f) => f,
                 None => {
-                    // No frame left to revise: the search is complete and no fill
-                    // exists for these pools — a true negative.
-                    return Realization {
-                        outcome: Outcome::Exhausted,
-                        effort: effort(steps, backtracks, deepest_dead_end),
-                    };
+                    // No frame left to revise: the search is complete and no
+                    // feasible prefix exists for these pools — a true negative.
+                    return (PrefixOutcome::Exhausted, effort(steps, backtracks, deepest_dead_end));
                 }
             };
             backtracks += 1;
@@ -1055,6 +1327,33 @@ fn realise_greedy_ordered_v(
             // f had no alternatives left → keep popping (f dropped).
         }
     }
+}
+
+/// As [`realise_greedy_ordered`], but with an optional value-ordering `val_rng`:
+/// `None` is the deterministic hardest-first DFS; `Some` selects the Gumbel-
+/// perturbed value ordering at temperature `temp` (the engine of the restart
+/// realiser, [`realise_greedy_restart`]). The variable order is unchanged either
+/// way, so the search is complete in both modes (`Exhausted` stays a true negative).
+/// A thin wrapper over [`realise_greedy_prefix`] run to the full depth `n`.
+fn realise_greedy_ordered_v(
+    topo: &Topology,
+    prem: &Premiums,
+    pools: &[Vec<String>],
+    max_steps: usize,
+    order: &[usize],
+    val_rng: Option<&mut Rng>,
+    temp: f64,
+) -> Realization {
+    let n = topo.turns.len();
+    let (out, effort) = realise_greedy_prefix(topo, prem, pools, max_steps, order, n, val_rng, temp);
+    let outcome = match out {
+        PrefixOutcome::Done { words, blanks, .. } => {
+            Outcome::Realized(assemble(topo, prem, words, blanks))
+        }
+        PrefixOutcome::Exhausted => Outcome::Exhausted,
+        PrefixOutcome::BudgetHit => Outcome::BudgetHit,
+    };
+    Realization { outcome, effort }
 }
 
 /// A committed turn on the dynamic DFS stack. Unlike [`GFrame`] the chosen turn
