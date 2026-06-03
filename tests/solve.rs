@@ -3,7 +3,9 @@
 //! with in-memory word pools so the solver's choice is pinned down exactly.
 
 use scrabble_support::premium::Premiums;
-use scrabble_support::solve::{realise, realise_greedy, solve, Outcome};
+use scrabble_support::solve::{
+    realise, realise_greedy, realise_greedy_restart, solve, Outcome, RestartCfg,
+};
 use scrabble_support::topology::{Overlap, Topology, Turn, Word};
 
 fn opener(direction: char, row: usize, col: usize, len: usize) -> Turn {
@@ -286,4 +288,82 @@ fn greedy_distinguishes_exhausted_from_budget_hit() {
     assert!(matches!(ok.outcome, Outcome::Realized(_)));
     assert!(ok.fill().is_some());
     assert!(ok.effort.wall_ns > 0, "wall-time is a logged covariate");
+}
+
+/// Two diversely-fillable openers/crossings (the hardest-first test's geometry, but
+/// either opener completes): the restart realiser must still find *some* valid fill.
+fn two_way_topology() -> Topology {
+    Topology {
+        n: 15,
+        k: 2,
+        m: 2,
+        turns: vec![opener('H', 7, 7, 2), crossing(2, 'V', 6, 7, 3, 2, 1, 1)],
+    }
+}
+
+/// The restart realiser (research/0009) realises a satisfiable topology. With a hot
+/// temperature both `AE→BAB` and `JZ→AJA` are valid leaves; whichever it lands on
+/// must be a real fill, and it must not need any restart (solved on the first DFS).
+#[test]
+fn restart_realises_a_solvable_topology() {
+    let prem = Premiums::standard();
+    let topo = two_way_topology();
+    let pools = vec![pool(&["AE", "JZ"]), pool(&["AJA", "BAB"])];
+    let cfg = RestartCfg { seed: 12345, temp: 8.0, cap: 1000 };
+
+    let r = realise_greedy_restart(&topo, &prem, &pools, 100_000, &cfg);
+    let fill = r.fill().expect("a valid fill exists");
+    let valid = fill.words == ["JZ", "AJA"] || fill.words == ["AE", "BAB"];
+    assert!(valid, "must land on a real crossing-agreeing fill, got {:?}", fill.words);
+    assert_eq!(r.effort.restarts, 0, "the first DFS already realises it");
+}
+
+/// On an unsatisfiable topology, each restart's DFS is a *complete* search (value
+/// ordering does not lose solutions), so it exhausts within the cap on the first
+/// attempt and reports the true negative — never spuriously restarting.
+#[test]
+fn restart_reports_exhausted_on_unsat() {
+    let prem = Premiums::standard();
+    let topo = two_way_topology();
+    // Opener pos-1 ∈ {X}, V word pos-2 = 'A': no opener carries 'A' at the crossing.
+    let pools = vec![pool(&["XY"]), pool(&["CAT"])];
+    let cfg = RestartCfg { seed: 7, temp: 8.0, cap: 1000 };
+
+    let r = realise_greedy_restart(&topo, &prem, &pools, 100_000, &cfg);
+    assert!(matches!(r.outcome, Outcome::Exhausted), "complete per-restart search");
+    assert_eq!(r.effort.restarts, 0, "exhausted on the first attempt, no re-seed");
+}
+
+/// The restart schedule is fully reproducible from its seed: two runs with the same
+/// `RestartCfg` yield byte-identical fills. (Underwrites index-aligned A/B, exactly
+/// as the deterministic sampler does for the other modes — research/0007.)
+#[test]
+fn restart_is_seed_deterministic() {
+    let prem = Premiums::standard();
+    let topo = two_way_topology();
+    let pools = vec![pool(&["AE", "JZ"]), pool(&["AJA", "BAB"])];
+    let cfg = RestartCfg { seed: 999, temp: 12.0, cap: 1000 };
+
+    let a = realise_greedy_restart(&topo, &prem, &pools, 100_000, &cfg)
+        .into_fill()
+        .expect("fill");
+    let b = realise_greedy_restart(&topo, &prem, &pools, 100_000, &cfg)
+        .into_fill()
+        .expect("fill");
+    assert_eq!(a.words, b.words, "same seed → same fill");
+    assert_eq!(a.blanks, b.blanks);
+    assert_eq!(a.score, b.score);
+}
+
+/// A starved total budget that is smaller than even one restart still returns the
+/// honest censored label, never a false negative.
+#[test]
+fn restart_with_zero_budget_is_censored_not_exhausted() {
+    let prem = Premiums::standard();
+    let topo = two_way_topology();
+    let pools = vec![pool(&["AE", "JZ"]), pool(&["AJA", "BAB"])];
+    let cfg = RestartCfg { seed: 1, temp: 8.0, cap: 50_000 };
+
+    let r = realise_greedy_restart(&topo, &prem, &pools, 0, &cfg);
+    assert!(matches!(r.outcome, Outcome::BudgetHit), "no budget → censored, not a negative");
 }

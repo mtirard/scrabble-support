@@ -108,6 +108,16 @@ surface before the easy, high-freedom turns are spent. Tree/id order does the
 reverse (unconstrained opener first); fail-first lifts the m=12–14 realization rate
 29%→42%. Orthogonal to and composes with **Hardest-first** (value ordering).
 
+**Randomized restarts** (the realiser's third lever):
+A *value*-ordering randomization (research/0009; `REALISE_ORDER=restart`). The variable
+order stays **Fail-first**; within it each turn draws a *Gumbel-perturbed* **Hardest-first**
+order (a Plackett-Luce sample at temperature `temp`) rather than the deterministic one, and
+the greedy DFS is re-seeded to a per-restart step cap until the budget is spent. Lifts the
+m=12–14 realization rate 41.7%→54.2%; a `temp=0` control (randomization off) falls *below*
+fail-first, pinning the win on the randomization, not the restart loop. Each realised support
+is a **feasibility witness**; restarts are *not* a completeness oracle (still 0 `Exhausted` at
+m≥12). Opt-in probe; the default realiser is unchanged.
+
 **Good support**:
 A support predicted to admit a high-scoring **Realisation**. Direction sharpened (ADR-0005):
 instead of one hand-tuned order-independent proxy, fit predictors of *realizability* and *score*

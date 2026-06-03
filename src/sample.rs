@@ -44,6 +44,12 @@ impl Rng {
     fn below(&mut self, n: usize) -> usize {
         (self.next() % n as u64) as usize
     }
+    /// A uniform `f64` in the open interval (0, 1) — log-safe (never 0 or 1), for
+    /// the realiser's Gumbel-perturbed value ordering (see `solve`). 53 mantissa
+    /// bits + the +0.5 centring keep it off both endpoints.
+    pub fn unit(&mut self) -> f64 {
+        ((self.next() >> 11) as f64 + 0.5) / ((1u64 << 53) as f64)
+    }
     fn shuffle<T>(&mut self, v: &mut [T]) {
         for i in (1..v.len()).rev() {
             let j = self.below(i + 1);

@@ -31,6 +31,7 @@ use clingo::{control, Part, ShowType, SolveMode};
 
 use crate::fill::{filter_candidates, turn_cells, turn_score};
 use crate::premium::Premiums;
+use crate::sample::Rng;
 use crate::topology::{Topology, Turn};
 use crate::words::{li, BAG, BLANKS, VALUES};
 
@@ -700,16 +701,54 @@ fn sort_hardest_first(turn: &Turn, prem: &Premiums, pinned: &[String], idx: &mut
     });
 }
 
-/// Bag-feasible candidate indices of `pinned`, ordered hardest-first.
-fn feasible_ordered(
+/// A standard Gumbel sample `-ln(-ln(u))`, `u ~ Uniform(0,1)`. Adding `temp * g`
+/// to an integer key and sorting descending samples a *Plackett-Luce ordering*
+/// with weights `exp(key/temp)` — the principled "soft hardest-first" used by the
+/// restart realiser. `temp → 0` recovers the deterministic order; large `temp`
+/// approaches a uniform random permutation.
+fn gumbel(rng: &mut Rng) -> f64 {
+    -(-rng.unit().ln()).ln()
+}
+
+/// Order candidate indices of `pinned` by *Gumbel-perturbed* hardness: a randomised
+/// hardest-first that still biases toward spending awkward letters early, but
+/// explores a different commit sequence each draw. Deterministic given the `rng`
+/// state, so a seeded restart schedule is fully reproducible. `temp` is in
+/// tile-value units (the hardness scale): the per-restart diversity knob.
+fn sort_rand_hardest_first(
+    turn: &Turn,
+    pinned: &[String],
+    idx: &mut [usize],
+    rng: &mut Rng,
+    temp: f64,
+) {
+    let mut keyed: Vec<(usize, f64)> = idx
+        .iter()
+        .map(|&i| (i, hardness(turn, &pinned[i]) as f64 + temp * gumbel(rng)))
+        .collect();
+    keyed.sort_by(|a, b| b.1.partial_cmp(&a.1).expect("finite keys"));
+    for (slot, (i, _)) in keyed.into_iter().enumerate() {
+        idx[slot] = i;
+    }
+}
+
+/// Bag-feasible candidate indices of `pinned`, ordered hardest-first when `rng` is
+/// `None`; with `Some` it is the Gumbel-perturbed value ordering at temperature
+/// `temp` (the restart realiser). The deterministic path is allocation-identical.
+fn feasible_ordered_v(
     turn: &Turn,
     prem: &Premiums,
     pinned: &[String],
     remcap: &[u32; 26],
     budget: u32,
+    rng: Option<&mut Rng>,
+    temp: f64,
 ) -> Vec<usize> {
     let mut idx = feasible_filter(turn, pinned, remcap, budget);
-    sort_hardest_first(turn, prem, pinned, &mut idx);
+    match rng {
+        Some(r) => sort_rand_hardest_first(turn, pinned, &mut idx, r, temp),
+        None => sort_hardest_first(turn, prem, pinned, &mut idx),
+    }
     idx
 }
 
@@ -766,6 +805,12 @@ pub fn realise_greedy(
     //                than the static proxy, kept as a reproducible probe);
     //   `fc`       — forward-checking on the static fail-first order (same order,
     //                early dead-end pruning; research/0008);
+    //   `restart`  — fail-first variable order + *randomised value* ordering
+    //                (Gumbel-perturbed hardest-first), run to a per-restart step cap
+    //                and re-seeded until the total `max_steps` budget is spent. The
+    //                first axis (value ordering) we randomise; aimed at the heavy-
+    //                tailed m≥12 censoring (research/0009). Knobs: `REALISE_SEED`,
+    //                `REALISE_RESTART_T` (temperature), `REALISE_RESTART_CAP`.
     //   default    — static fail-first (most-constrained by length/overlaps; the
     //                `0007` win, score-invariant at m≤8 so the predictor is safe).
     match std::env::var("REALISE_ORDER").as_deref() {
@@ -775,20 +820,140 @@ pub fn realise_greedy(
         }
         Ok("dynamic") => realise_greedy_fc(topo, prem, pools, max_steps, true),
         Ok("fc") => realise_greedy_fc(topo, prem, pools, max_steps, false),
+        Ok("restart") => realise_greedy_restart(topo, prem, pools, max_steps, &restart_cfg()),
         _ => realise_greedy_ordered(topo, prem, pools, max_steps, &fail_first_order(topo)),
+    }
+}
+
+/// Tunable knobs for the restart realiser. The `REALISE_ORDER=restart` dispatch
+/// fills these from the environment ([`restart_cfg`]); tests construct one directly
+/// so the engine is exercised without process-global env (and without env races
+/// under parallel test threads).
+#[derive(Clone, Copy, Debug)]
+pub struct RestartCfg {
+    /// Base seed for the carried `Rng` — the whole restart schedule is reproducible.
+    pub seed: u64,
+    /// Value-ordering temperature, in tile-value (hardness) units. `0.0` is
+    /// deterministic hardest-first; larger mixes toward a uniform random order.
+    pub temp: f64,
+    /// Per-restart step cap; on hitting it we re-seed and try again.
+    pub cap: usize,
+}
+
+/// The restart config from the environment, with the production defaults.
+fn restart_cfg() -> RestartCfg {
+    fn parse<T: std::str::FromStr>(k: &str, default: T) -> T {
+        std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(default)
+    }
+    RestartCfg {
+        seed: parse("REALISE_SEED", 0x5EED_5EED_5EED_5EED),
+        temp: parse("REALISE_RESTART_T", 6.0),
+        cap: parse("REALISE_RESTART_CAP", 50_000),
+    }
+}
+
+/// Realise with **randomized restarts** on the *value* ordering (research/0009).
+/// The variable order is fixed at fail-first (`0007`, the winner); within it each
+/// turn tries its candidates in a Gumbel-perturbed hardest-first order. One restart
+/// runs the greedy DFS to a per-restart step cap; on `BudgetHit` we re-seed (the
+/// carried `Rng` advances, so each restart draws a fresh commit sequence) and try
+/// again until the total `max_steps` budget is spent.
+///
+/// Rationale: the m≥12 backtrack distribution is heavy-tailed — if *some* value
+/// ordering admits a short solution path, restarts find it where the single
+/// deterministic order is stuck deep in the tree. A per-restart `Exhausted` is still
+/// a true negative (the DFS is complete for any value ordering), returned as-is;
+/// otherwise the verdict is the censored `BudgetHit`. Effort is summed across
+/// restarts, with `restarts` = number of re-seeds performed.
+pub fn realise_greedy_restart(
+    topo: &Topology,
+    prem: &Premiums,
+    pools: &[Vec<String>],
+    max_steps: usize,
+    cfg: &RestartCfg,
+) -> Realization {
+    let order = fail_first_order(topo);
+    let mut rng = Rng::new(cfg.seed);
+    let t0 = std::time::Instant::now();
+
+    let mut total_steps = 0usize;
+    let mut total_backtracks = 0usize;
+    let mut deepest_dead_end = 0usize;
+    let mut restarts = 0usize;
+    let trace = std::env::var("REALISE_TRACE").is_ok();
+
+    loop {
+        let remaining = max_steps.saturating_sub(total_steps);
+        // Effort summed across restarts (the per-restart Effort only counts its own
+        // attempt); `restarts` is the public re-seed count.
+        let effort = Effort {
+            steps: total_steps,
+            backtracks: total_backtracks,
+            deepest_dead_end,
+            restarts,
+            wall_ns: t0.elapsed().as_nanos(),
+        };
+        if remaining == 0 {
+            return Realization { outcome: Outcome::BudgetHit, effort };
+        }
+        let this_cap = cfg.cap.min(remaining).max(1);
+        let r = realise_greedy_ordered_v(
+            topo, prem, pools, this_cap, &order, Some(&mut rng), cfg.temp,
+        );
+        total_steps += r.effort.steps;
+        total_backtracks += r.effort.backtracks;
+        deepest_dead_end = deepest_dead_end.max(r.effort.deepest_dead_end);
+        if trace {
+            eprintln!("restart {restarts}: {} steps (cap {this_cap})", r.effort.steps);
+        }
+        match r.outcome {
+            // A fill, or a complete search proving none exists (Exhausted is
+            // value-ordering independent): either way, done. Re-wrap with the
+            // running totals (which now include this attempt).
+            Outcome::Realized(_) | Outcome::Exhausted => {
+                return Realization {
+                    outcome: r.outcome,
+                    effort: Effort {
+                        steps: total_steps,
+                        backtracks: total_backtracks,
+                        deepest_dead_end,
+                        restarts,
+                        wall_ns: t0.elapsed().as_nanos(),
+                    },
+                };
+            }
+            Outcome::BudgetHit => restarts += 1,
+        }
     }
 }
 
 /// The greedy bag-tracking DFS over a fixed turn-visitation `order` (turn indices;
 /// must be a valid topological order of the crossing graph so every turn's parents
-/// are committed before it). See [`realise_greedy`] for the public entry and the
-/// ordering knob.
+/// are committed before it), with deterministic hardest-first value ordering. See
+/// [`realise_greedy`] for the public entry and the ordering knob.
 fn realise_greedy_ordered(
     topo: &Topology,
     prem: &Premiums,
     pools: &[Vec<String>],
     max_steps: usize,
     order: &[usize],
+) -> Realization {
+    realise_greedy_ordered_v(topo, prem, pools, max_steps, order, None, 0.0)
+}
+
+/// As [`realise_greedy_ordered`], but with an optional value-ordering `val_rng`:
+/// `None` is the deterministic hardest-first DFS; `Some` selects the Gumbel-
+/// perturbed value ordering at temperature `temp` (the engine of the restart
+/// realiser, [`realise_greedy_restart`]). The variable order is unchanged either
+/// way, so the search is complete in both modes (`Exhausted` stays a true negative).
+fn realise_greedy_ordered_v(
+    topo: &Topology,
+    prem: &Premiums,
+    pools: &[Vec<String>],
+    max_steps: usize,
+    order: &[usize],
+    mut val_rng: Option<&mut Rng>,
+    temp: f64,
 ) -> Realization {
     let n = topo.turns.len();
     let mut words: Vec<String> = vec![String::new(); n];
@@ -829,7 +994,8 @@ fn realise_greedy_ordered(
         let t = order[frames.len()];
         let turn = &topo.turns[t];
         let pinned = pin_pool(turn, &words, pools);
-        let ordered = feasible_ordered(turn, prem, &pinned, &remcap, budget);
+        let ordered =
+            feasible_ordered_v(turn, prem, &pinned, &remcap, budget, val_rng.as_deref_mut(), temp);
 
         if let Some(&cand) = ordered.first() {
             let (b, nrem, nbud) = commit_word(turn, prem, &pinned[cand], &remcap, budget);

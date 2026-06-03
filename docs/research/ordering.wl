@@ -60,7 +60,7 @@ Print["\nfail-first realises ", tot["g"], " supports tree order censors and regr
 
 (* --- (2) all four ordering modes, pooled rate + backtracks on co-realized
    supports (research/0008). Needs the rate_{dynamic,fc}_m*.json sets too. --- *)
-modes = {"tree", "ff", "dyn", "fc"};
+modes = {"tree", "ff", "dyn", "fc", "restart"};
 have[tag_] := AllTrue[ms, FileExistsQ[FileNameJoin[{dir, "rate_" <> tag <> "_m" <> ToString[#] <> ".json"}]] &];
 If[AllTrue[modes, have],
  Print["\nmode comparison (pooled m=12-14, ", 24 Length[ms], " supports):"];
@@ -77,3 +77,47 @@ If[AllTrue[modes, have],
    "the fail-first order (fc) gains a single support at ~6x per-step cost. Cheap ",
    "search-ordering caps at static fail-first (research/0008)."],
  Print["\n(mode comparison skipped — generate rate_{dyn,fc}_m*.json; see header)"]];
+
+(* --- (3) randomized restarts on the *value* ordering (research/0009). Fail-first
+   fixes the variable order; within it each turn tries candidates in a Gumbel-
+   perturbed hardest-first order, re-seeded per restart until the step budget is
+   spent. Generate (temp/cap are the knobs):
+     for m in 12 13 14; do s=$((m*7+3));
+       REALISE_ORDER=restart REALISE_SEED=1 REALISE_RESTART_T=6 REALISE_RESTART_CAP=50000 \
+         supports 15 7 $m --crossing --sparse --samples 24 --seed $s \
+         --max-attempts 500000 --max-steps 300000 \
+         --dataset build/realizability/rate_restart_m${m}.json
+     done
+   Index-aligned to rate_ff_m*.json (same sampler seed). --- *)
+restartHave = AllTrue[ms, FileExistsQ[FileNameJoin[{dir, "rate_restart_m" <> ToString[#] <> ".json"}]] &];
+If[restartHave,
+ Print["\nrandomized restarts vs fail-first (research/0009):"];
+ Print["  m   fail-first   restart    gained  regressed"];
+ rtot = <|"ff" -> 0, "re" -> 0, "g" -> 0, "r" -> 0, "n" -> 0|>;
+ Do[Module[{f = load["ff", m], re = load["restart", m], fr, rr, g, rg},
+    fr = Count[f, _?real]; rr = Count[re, _?real];
+    g = Count[Range[Length[f]], i_ /; (! real[f[[i]]] && real[re[[i]]])];
+    rg = Count[Range[Length[f]], i_ /; (real[f[[i]]] && ! real[re[[i]]])];
+    rtot["ff"] += fr; rtot["re"] += rr; rtot["g"] += g; rtot["r"] += rg; rtot["n"] += Length[f];
+    Print["  ", m, "   ", fr, "/", Length[f], "        ", rr, "/", Length[re],
+      "       +", g, "      -", rg]],
+   {m, ms}];
+ Print["  ----------------------------------------------"];
+ Print["  all  ", rtot["ff"], "/", rtot["n"], "       ", rtot["re"], "/", rtot["n"],
+   "      +", rtot["g"], "      -", rtot["r"],
+   "   (", Round[100. rtot["ff"]/rtot["n"], 0.1], "% -> ",
+   Round[100. rtot["re"]/rtot["n"], 0.1], "%)"];
+ (* Where restart realises, how many re-seeds did it take? restarts=0 means the
+    first DFS already solved it (no diversity needed); >0 are the genuine rescues. *)
+ allre = Join @@ (load["restart", #] & /@ ms);
+ reReal = Select[allre, real];
+ rcounts = #["effort"]["restarts"] & /@ reReal;
+ Print["\nrestart-count over the ", Length[reReal], " restart-realised supports: ",
+   "0 re-seeds: ", Count[rcounts, 0], " | >=1 re-seed: ", Count[rcounts, _?Positive],
+   " (max ", Max[Append[rcounts, 0]], ")"];
+ (* The supports restart rescues that fail-first censors are the headline: each is a
+    feasibility witness (a real CSW21 fill) on the m>=12 frontier the wall hid. *)
+ ffAll = Join @@ (load["ff", #] & /@ ms);
+ rescued = Count[Range[Length[allre]], i_ /; (! real[ffAll[[i]]] && real[allre[[i]]])];
+ Print["new feasibility witnesses (restart realises, fail-first censors): ", rescued],
+ Print["\n(restart comparison skipped — generate rate_restart_m*.json; see header)"]];
