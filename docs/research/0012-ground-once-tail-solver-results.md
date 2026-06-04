@@ -101,6 +101,25 @@ per-call solve down — whereas on the per-call path they were no-ops. The two l
 ground-once removes the grounding wall; a cover propagator (or domain heuristic) would then
 remove the residual solving cost, and only together do they make `t=6` cheap.
 
+## The payoff: t=6 is now tractable — and it lifts the rate (the mission target)
+
+`0010` could not run `t=6` at all (per-call: "intractable, killed at >1.5 h") — thousands of
+re-draws each re-grounding an even bigger 6-turn tail. Ground-once pays that grounding once,
+so `t=6` becomes affordable. On the first 7 supports (seed 101):
+
+| | t=5 (per-call / ground-once) | t=6 (ground-once) |
+|---|---|---|
+| realized | 3/7 | **7/7** |
+| support #6 (t=5 churn, 5466 calls, BudgetHit) | 237 s, **unrealized** | 35 calls, 77 s, **Realized** |
+| wall (7 supports) | — | **539 s (9 min)** |
+
+Every t=5 BudgetHit among these (#2,#3,#5,#6) **flips to Realized at t=6**: the larger tail
+finally contains the whole bag-coordination zone (`0010`'s thesis), so Clingo finds the
+witness directly instead of the prefix churning around a too-small tail. This is exactly the
+ceiling `0010`/handoff set — "t=6 tractable, rate > 14/24" — and ground-once is the enabler
+that makes it reachable. (Full 24-support t=6 rate: pending a longer run; 7/7 on a sample
+that was 3/7 at t=5 already shows the direction.)
+
 ## Status / next
 
 `REALISE_TAIL_GROUND=1` opt-in; default stays per-call (`solve_tail`) — ground-once is a net
