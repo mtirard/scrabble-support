@@ -41,6 +41,97 @@ use crate::sample::Rng;
 use crate::topology::{Topology, Turn};
 use crate::words::{li, BAG, BLANKS, VALUES};
 
+use std::io::Write as _;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
+
+/// Free per-tail-call harvest (research/0014, the data-driven-heuristic pivot).
+/// `REALISE_TAILLOG=<path>` turns the hybrid restart churn into a labelled dataset:
+/// one JSONL line per [`solve_one`] call carrying the residual-bag state handed to
+/// the tail and the SAT/UNSAT verdict. Pure side-effect, gated on the env var, so
+/// the realiser's verdicts are untouched (verdict-identity holds). The kill-switch
+/// signal check (does tail feasibility vary with residual-bag features *within* a
+/// support?) reads these lines before any predictor is fit.
+static TAILLOG: OnceLock<Option<Mutex<std::fs::File>>> = OnceLock::new();
+/// Stable per-support id: one [`realise_hybrid`] call = one support, so all of its
+/// tail-call lines share this id (joins the within-support rows for the signal check).
+static SUPPORT_SEQ: AtomicUsize = AtomicUsize::new(0);
+
+fn taillog_file() -> Option<&'static Mutex<std::fs::File>> {
+    TAILLOG
+        .get_or_init(|| {
+            std::env::var("REALISE_TAILLOG").ok().map(|p| {
+                let f = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&p)
+                    .expect("REALISE_TAILLOG: cannot open");
+                Mutex::new(f)
+            })
+        })
+        .as_ref()
+}
+
+/// Per-support tail-DOF features (constant across a support's restarts): the slot
+/// shape clingo must fill. `lens` = tail word lengths; `pins` = overlaps crossing
+/// into an already-committed prefix turn (fixed letters); `internal` = overlaps
+/// among tail turns (the coupled crossings clingo co-solves); `cyclo` = internal −
+/// (|tail| − 1), the tail subgraph's distance from a tree. Computed once and
+/// stamped onto every line so WL can join without a sidecar.
+fn tail_features_json(topo: &Topology, tail: &[usize]) -> String {
+    let tail_ids: std::collections::HashSet<usize> =
+        tail.iter().map(|&i| topo.turns[i].id).collect();
+    let mut lens = Vec::with_capacity(tail.len());
+    let mut pins = 0u32;
+    let mut internal = 0u32;
+    for &i in tail {
+        let w = &topo.turns[i].word;
+        lens.push(w.length);
+        for o in &w.overlaps {
+            if tail_ids.contains(&o.cross_turn) {
+                internal += 1;
+            } else {
+                pins += 1;
+            }
+        }
+    }
+    let cyclo = internal.saturating_sub((tail.len() as u32).saturating_sub(1));
+    let lens_s: Vec<String> = lens.iter().map(|l| l.to_string()).collect();
+    format!(
+        "\"tail_lens\":[{}],\"tail_pins\":{},\"tail_internal\":{},\"tail_cyclo\":{}",
+        lens_s.join(","),
+        pins,
+        internal,
+        cyclo
+    )
+}
+
+/// Append one harvest line for a tail call: which support, the call index within it
+/// (= restart number), the residual bag handed to the tail, the blank budget, the
+/// SAT verdict, and the clingo wall. `tail_feat` is the precomputed per-support
+/// fragment. No-op unless `REALISE_TAILLOG` is set.
+#[allow(clippy::too_many_arguments)]
+fn taillog_line(
+    support: usize,
+    call: usize,
+    rem: &[u32; 26],
+    blanks: u32,
+    sat: bool,
+    clingo_ns: u128,
+    tail_feat: &str,
+) {
+    let Some(file) = taillog_file() else { return };
+    let rem_s: Vec<String> = rem.iter().map(|c| c.to_string()).collect();
+    let line = format!(
+        "{{\"support\":{support},\"call\":{call},\"sat\":{sat},\"clingo_ns\":{clingo_ns},\
+         \"blanks\":{blanks},\"rem\":[{}],{tail_feat}}}\n",
+        rem_s.join(",")
+    );
+    if let Ok(mut f) = file.lock() {
+        let _ = f.write_all(line.as_bytes());
+    }
+}
+
 /// One realisation: the chosen word per turn (in turn order), the 0-based blank
 /// positions per turn, and the true total score (blanked tiles scored 0).
 #[derive(Clone, Debug)]
@@ -1813,6 +1904,15 @@ pub fn realise_hybrid(
 
     let mut st = HybridStats::default();
 
+    // Free harvest (research/0014): if REALISE_TAILLOG is set, every tail call below
+    // logs (residual bag, tail-DOF features) → SAT/UNSAT. One support id per call,
+    // so a support's restarts join for the within-support signal check.
+    let logging = taillog_file().is_some();
+    let support_id =
+        if logging { SUPPORT_SEQ.fetch_add(1, Ordering::Relaxed) } else { 0 };
+    let tail_feat = if logging { tail_features_json(topo, &tail) } else { String::new() };
+    let mut call_idx = 0usize;
+
     // Ground the tail ONCE per support and re-solve under assumptions (research/0011)
     // when opted in; verdict-identical to the per-call `solve_tail` but it stops
     // re-grounding the invariant tail structure on every prefix re-draw. Needs an
@@ -1849,8 +1949,12 @@ pub fn realise_hybrid(
         let blank = vec![String::new(); n];
         let tc = std::time::Instant::now();
         let tail_r = solve_one(&mut tg, &mut tgp, &blank, &bag_caps(), BLANKS);
+        let dt = tc.elapsed().as_nanos();
         st.outer = 1;
-        st.record_tail(tc.elapsed().as_nanos(), tail_r.is_some());
+        st.record_tail(dt, tail_r.is_some());
+        if logging {
+            taillog_line(support_id, 0, &bag_caps(), BLANKS, tail_r.is_some(), dt, &tail_feat);
+        }
         let total = t0.elapsed().as_nanos();
         let effort = Effort { wall_ns: total, ..Default::default() };
         let (outcome, label) = match tail_r {
@@ -1921,7 +2025,14 @@ pub fn realise_hybrid(
             PrefixOutcome::Done { words, blanks, remcap, budget } => {
                 let tc = std::time::Instant::now();
                 let tail_r = solve_one(&mut tg, &mut tgp, &words, &remcap, budget);
-                st.record_tail(tc.elapsed().as_nanos(), tail_r.is_some());
+                let dt = tc.elapsed().as_nanos();
+                st.record_tail(dt, tail_r.is_some());
+                if logging {
+                    call_idx += 1;
+                    taillog_line(
+                        support_id, call_idx, &remcap, budget, tail_r.is_some(), dt, &tail_feat,
+                    );
+                }
                 match tail_r {
                     Some((tw, tb)) => {
                         if trace {
