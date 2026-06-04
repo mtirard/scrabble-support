@@ -27,7 +27,7 @@
 
 use std::collections::HashMap;
 
-use clingo::{control, Part, ShowType, SolveMode};
+use clingo::{control, Control, Part, ShowType, SolveMode, SolverLiteral, TruthValue};
 
 use crate::fill::{filter_candidates, turn_cells, turn_score};
 use crate::premium::Premiums;
@@ -906,6 +906,10 @@ fn hybrid_cfg() -> HybridCfg {
         // Default fail-first (the better variant — research/0010: easy-first strands
         // the long words at a depleted bag); `REALISE_HYBRID_PREFIX=easyfirst` opts in.
         prefix_hardest_first: std::env::var("REALISE_HYBRID_PREFIX").as_deref() != Ok("easyfirst"),
+        // Ground the tail ONCE per support and re-solve under assumptions (research/0011):
+        // verdict-identical to the per-call `solve_tail`, but it stops re-grounding the
+        // invariant candidate structure on every prefix re-draw. Opt-in until validated.
+        ground_once: std::env::var("REALISE_TAIL_GROUND").is_ok(),
     }
 }
 
@@ -998,6 +1002,10 @@ pub struct HybridCfg {
     /// easy turns to Clingo — the naive cut), `false` = easy-first (the hybrid's
     /// natural order: hard turns deferred *into* the Clingo tail).
     pub prefix_hardest_first: bool,
+    /// Ground the tail once per support and re-solve under assumptions
+    /// ([`TailGround`], research/0011) instead of re-grounding per prefix
+    /// ([`solve_tail`]). Verdict-identical; far cheaper on churn supports.
+    pub ground_once: bool,
 }
 
 /// Solve the hybrid *tail* — the `tail` turns (real turn indices, the suffix of the
@@ -1077,6 +1085,245 @@ fn solve_tail(
         turns.iter().enumerate().map(|(k, t)| pools_b[k][choice[&t.id]].clone()).collect();
     let tail_blanks = place_blanks(&turns, prem, &tail_words, remcap);
     Some((tail_words, tail_blanks))
+}
+
+/// Ground-once tail solver (research/0011). The tail's candidate structure
+/// (`cand`/`contrib`/`char` + crossing) is invariant across a support's hundreds–
+/// thousands of prefix re-draws; only the **pins** (committed parent letters) and
+/// the **bag residual** change. So ground it ONCE with the full bag — declaring the
+/// pins and the prefix's per-letter consumption as `#external` atoms — then re-solve
+/// under assumptions. This turns the per-call gringo grounding (the measured wall,
+/// research/0011) into one grounding plus near-free re-solves.
+///
+/// Verdict-identical to [`solve_tail`]: a word infeasible under the residual bag is
+/// kept in the pool but rejected by the cover (now `tail_demand + consumed ≤
+/// fullbag + blanks`, the `consumed` units carrying the prefix's draw); pins are
+/// enforced by constraint rather than by pre-filtering the pool. Requires
+/// `pool_cap == 0` (it grounds the full feasible pool by design).
+struct TailGround {
+    // `Option` only so we can move it through `Control::solve` (which consumes the
+    // control and hands it back via `SolveHandle::close`) and restore it.
+    ctl: Option<Control>,
+    tail: Vec<usize>,                            // turn indices, tail order
+    turn_ids: Vec<usize>,                        // tail[k] -> turn id
+    pool: Vec<Vec<String>>,                      // per tail position: full-bag-feasible pool
+    pins: Vec<Vec<(usize, usize, usize)>>,       // per pos: (word pos p, parent id, parent index)
+    pin_lit: HashMap<(usize, usize, usize), SolverLiteral>, // (turn id, p, letter) -> lit
+    consumed_lit: HashMap<(usize, u32), SolverLiteral>,     // (letter, k) -> lit
+    usable_lit: HashMap<usize, SolverLiteral>,              // blank id I -> lit
+}
+
+impl TailGround {
+    fn new(topo: &Topology, tail: &[usize], pools: &[Vec<String>]) -> TailGround {
+        let tail_ids: std::collections::HashSet<usize> =
+            tail.iter().map(|&i| topo.turns[i].id).collect();
+        let full = bag_caps();
+        let mut s = String::new();
+        for i in 0..26 {
+            s.push_str(&format!("fullbag({},{}).\n", lc(i), BAG[i]));
+        }
+        s.push_str(&format!("blankid(1..{BLANKS}).\n"));
+        s.push_str(&format!("#external usable(1..{BLANKS}).\n"));
+        for i in 0..26 {
+            if BAG[i] > 0 {
+                s.push_str(&format!("#external consumed({},1..{}).\n", lc(i), BAG[i]));
+            }
+        }
+
+        // Positions per turn that need a `char` fact: every crossing cell touches BOTH
+        // endpoints, but each overlap is recorded only on the child — so a turn needs
+        // char at its own overlap indices AND at every `cross_index` where a tail child
+        // reuses it (the parent side, e.g. an opener with no overlap object of its own).
+        let mut char_pos: HashMap<usize, Vec<usize>> = HashMap::new();
+        for &ti in tail {
+            let turn = &topo.turns[ti];
+            for o in &turn.word.overlaps {
+                char_pos.entry(turn.id).or_default().push(o.index);
+                if tail_ids.contains(&o.cross_turn) {
+                    char_pos.entry(o.cross_turn).or_default().push(o.cross_index);
+                }
+            }
+        }
+        for v in char_pos.values_mut() {
+            v.sort_unstable();
+            v.dedup();
+        }
+
+        let mut pool: Vec<Vec<String>> = Vec::with_capacity(tail.len());
+        let mut pins: Vec<Vec<(usize, usize, usize)>> = Vec::with_capacity(tail.len());
+        let mut turn_ids: Vec<usize> = Vec::with_capacity(tail.len());
+        for &ti in tail {
+            let turn = &topo.turns[ti];
+            let id = turn.id;
+            turn_ids.push(id);
+            // Sound, call-invariant pool: feasible against the FULL bag (the residual
+            // tightening is enforced at solve time by the `consumed` cover units).
+            let raw = &pools[id - 1];
+            let words: Vec<String> =
+                feasible_filter(turn, raw, &full, BLANKS).into_iter().map(|k| raw[k].clone()).collect();
+            let positions = char_pos.get(&id).cloned().unwrap_or_default();
+            s.push_str(&format!("turn({id}).\n"));
+            for (c, word) in words.iter().enumerate() {
+                s.push_str(&format!("cand({id},{c}).\n"));
+                let cc = contrib_counts(turn, word);
+                for i in 0..26 {
+                    if cc[i] > 0 {
+                        s.push_str(&format!("contrib({id},{c},{},{}).\n", lc(i), cc[i]));
+                    }
+                }
+                for &p in &positions {
+                    let l = li(word.as_bytes()[p - 1]);
+                    s.push_str(&format!("char({id},{c},{p},{}).\n", lc(l)));
+                }
+            }
+            let mut my_pins = Vec::new();
+            for o in &turn.word.overlaps {
+                if tail_ids.contains(&o.cross_turn) {
+                    // Tail-internal edge: agreement enforced in-solve. Each overlap is
+                    // stored once (on the child), so emit unconditionally — no dupes.
+                    s.push_str(&format!(
+                        "cross({id},{},{},{}).\n",
+                        o.index, o.cross_turn, o.cross_index
+                    ));
+                } else {
+                    // Prefix-facing pin: the committed parent letter varies per call.
+                    my_pins.push((o.index, o.cross_turn, o.cross_index));
+                    for i in 0..26 {
+                        s.push_str(&format!("#external pin({id},{},{}).\n", o.index, lc(i)));
+                    }
+                }
+            }
+            pool.push(words);
+            pins.push(my_pins);
+        }
+
+        s.push_str(
+            "\
+letter(L) :- fullbag(L,_).
+1 { play(T,C) : cand(T,C) } 1 :- turn(T).
+crosschar(T,P,L) :- play(T,C), char(T,C,P,L).
+:- cross(T1,P1,T2,P2), crosschar(T1,P1,L1), crosschar(T2,P2,L2), L1 != L2.
+:- pin(T,P,L), play(T,C), char(T,C,P,L2), L2 != L.
+{ blanktok(I,L) : letter(L) } 1 :- blankid(I), usable(I).
+blanks_on(L,BC) :- letter(L), BC = #count{ I : blanktok(I,L) }.
+:- letter(L), fullbag(L,FB), blanks_on(L,BC), #sum{ Cnt,p,T : play(T,C), contrib(T,C,L,Cnt) ; 1,q,K : consumed(L,K) } > FB + BC.
+#show play/2.
+",
+        );
+
+        let mut ctl = control(vec![]).expect("clingo control");
+        ctl.add("base", &[], &s).expect("add tail-ground program");
+        let part = Part::new("base", vec![]).expect("part");
+        ctl.ground(&[part]).expect("ground tail");
+
+        let mut pin_lit = HashMap::new();
+        let mut consumed_lit = HashMap::new();
+        let mut usable_lit = HashMap::new();
+        {
+            let atoms = ctl.symbolic_atoms().expect("symbolic atoms");
+            for atom in atoms.iter().expect("atoms iter") {
+                let sym = atom.symbol().expect("symbol");
+                let name = match sym.name() {
+                    Ok(n) => n,
+                    Err(_) => continue,
+                };
+                let lit = atom.literal().expect("literal");
+                let letter = |sy: &clingo::Symbol| (sy.name().expect("ln").as_bytes()[0] - b'a') as usize;
+                match name {
+                    "pin" => {
+                        let a = sym.arguments().expect("pin args");
+                        pin_lit.insert(
+                            (a[0].number().expect("t") as usize, a[1].number().expect("p") as usize, letter(&a[2])),
+                            lit,
+                        );
+                    }
+                    "consumed" => {
+                        let a = sym.arguments().expect("consumed args");
+                        consumed_lit.insert((letter(&a[0]), a[1].number().expect("k") as u32), lit);
+                    }
+                    "usable" => {
+                        let a = sym.arguments().expect("usable args");
+                        usable_lit.insert(a[0].number().expect("i") as usize, lit);
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        TailGround { ctl: Some(ctl), tail: tail.to_vec(), turn_ids, pool, pins, pin_lit, consumed_lit, usable_lit }
+    }
+
+    /// Re-solve the ground tail for one prefix commit: pins from `words`, bag residual
+    /// `remcap`, blank `budget`. Returns chosen words + blank positions per tail turn
+    /// (tail order), or `None` if UNSAT under this prefix. Verdict matches [`solve_tail`].
+    fn solve(
+        &mut self,
+        topo: &Topology,
+        prem: &Premiums,
+        words: &[String],
+        remcap: &[u32; 26],
+        budget: u32,
+    ) -> Option<(Vec<String>, Vec<Vec<usize>>)> {
+        // Collect the externals to make true for this prefix. Everything else stays at
+        // its default-false (externals are false unless assigned), so we toggle only
+        // this set true before the solve and back to false after — keeping the
+        // invariant "all externals false between calls". Assumptions are NOT usable
+        // here: an external defaults to false, so a true *assumption* conflicts with it.
+        let mut active: Vec<SolverLiteral> = Vec::new();
+        // Pins: the committed parent letter at each prefix-facing crossing.
+        for (k, ps) in self.pins.iter().enumerate() {
+            let id = self.turn_ids[k];
+            for &(p, parent, parent_idx) in ps {
+                let l = li(words[parent - 1].as_bytes()[parent_idx - 1]);
+                match self.pin_lit.get(&(id, p, l)) {
+                    Some(&lit) => active.push(lit),
+                    None => return None, // committed letter never appears at p: tail UNSAT
+                }
+            }
+        }
+        // Prefix consumption per letter, folded into the cover bound via unit externals.
+        for i in 0..26 {
+            let consumed = (BAG[i] as u32).saturating_sub(remcap[i]);
+            for k in 1..=consumed {
+                active.push(self.consumed_lit[&(i, k)]);
+            }
+        }
+        // Residual blank budget: enable exactly that many blank tokens.
+        for id in 1..=budget {
+            active.push(self.usable_lit[&(id as usize)]);
+        }
+
+        {
+            let ctl = self.ctl.as_mut().expect("tail control");
+            for &lit in &active {
+                ctl.assign_external(lit, TruthValue::True).expect("assign true");
+            }
+        }
+        let ctl = self.ctl.take().expect("tail control");
+        let mut handle = ctl.solve(SolveMode::YIELD, &[]).expect("solve tail");
+        handle.resume().expect("resume");
+        let choice = match handle.model() {
+            Ok(Some(model)) => Some(read_choice(model)),
+            Ok(None) => None,
+            Err(e) => panic!("clingo model error: {e}"),
+        };
+        // `close` hands the (still-ground) control back for the next prefix's re-solve.
+        self.ctl = Some(handle.close().expect("close"));
+        {
+            // Reset the externals we set, restoring the all-false invariant.
+            let ctl = self.ctl.as_mut().expect("tail control");
+            for &lit in &active {
+                ctl.assign_external(lit, TruthValue::False).expect("assign false");
+            }
+        }
+        let choice = choice?;
+
+        let turns: Vec<&Turn> = self.tail.iter().map(|&i| &topo.turns[i]).collect();
+        let tail_words: Vec<String> =
+            self.turn_ids.iter().enumerate().map(|(k, &id)| self.pool[k][choice[&id]].clone()).collect();
+        let tail_blanks = place_blanks(&turns, prem, &tail_words, remcap);
+        Some((tail_words, tail_blanks))
+    }
 }
 
 /// Inner-loop instrumentation for one [`realise_hybrid`] call (research/0010): how
@@ -1178,13 +1425,30 @@ pub fn realise_hybrid(
 
     let mut st = HybridStats::default();
 
+    // Ground the tail ONCE per support and re-solve under assumptions (research/0011)
+    // when opted in; verdict-identical to the per-call `solve_tail` but it stops
+    // re-grounding the invariant tail structure on every prefix re-draw. Needs an
+    // uncapped pool (it grounds the full feasible pool by design). The grounding is
+    // *lazy* — built on the first actual tail solve — so a prefix-thrash support that
+    // never reaches Clingo pays nothing. A small closure dispatches the active path.
+    let want_ground = cfg.ground_once && cfg.pool_cap == 0;
+    let mut tg: Option<TailGround> = None;
+    let solve_one = |tg: &mut Option<TailGround>, words: &[String], remcap: &[u32; 26], budget: u32| {
+        if want_ground {
+            tg.get_or_insert_with(|| TailGround::new(topo, &tail, pools))
+                .solve(topo, prem, words, remcap, budget)
+        } else {
+            solve_tail(topo, prem, pools, &tail, words, remcap, budget, cfg.pool_cap)
+        }
+    };
+
     // Degenerate empty prefix: nothing to randomise, so a single complete Clingo
     // solve over the whole topology decides it (SAT → witness, UNSAT → a real
     // support `Exhausted`). Re-seeding would only repeat the identical solve.
     if prefix_len == 0 {
         let blank = vec![String::new(); n];
         let tc = std::time::Instant::now();
-        let tail_r = solve_tail(topo, prem, pools, &tail, &blank, &bag_caps(), BLANKS, cfg.pool_cap);
+        let tail_r = solve_one(&mut tg, &blank, &bag_caps(), BLANKS);
         st.outer = 1;
         st.record_tail(tc.elapsed().as_nanos(), tail_r.is_some());
         let total = t0.elapsed().as_nanos();
@@ -1256,7 +1520,7 @@ pub fn realise_hybrid(
             }
             PrefixOutcome::Done { words, blanks, remcap, budget } => {
                 let tc = std::time::Instant::now();
-                let tail_r = solve_tail(topo, prem, pools, &tail, &words, &remcap, budget, cfg.pool_cap);
+                let tail_r = solve_one(&mut tg, &words, &remcap, budget);
                 st.record_tail(tc.elapsed().as_nanos(), tail_r.is_some());
                 match tail_r {
                     Some((tw, tb)) => {

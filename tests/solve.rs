@@ -403,7 +403,7 @@ fn hybrid_solves_the_tail_with_clingo() {
     let prem = Premiums::standard();
     let topo = double_pin_topology();
     let pools = vec![pool(&["BCD"]), pool(&["BAR"]), pool(&["DOE"]), pool(&["RYA", "QYE", "RYE"])];
-    let cfg = HybridCfg { restart: RestartCfg { seed: 1, temp: 6.0, cap: 1000 }, tail_size: 1, pool_cap: 0, prefix_hardest_first: false };
+    let cfg = HybridCfg { restart: RestartCfg { seed: 1, temp: 6.0, cap: 1000 }, tail_size: 1, pool_cap: 0, prefix_hardest_first: false, ground_once: false };
 
     let fill = realise_hybrid(&topo, &prem, &pools, 100_000, &cfg).into_fill().expect("a valid fill");
     assert_eq!(
@@ -421,7 +421,7 @@ fn hybrid_empty_prefix_exhausts_on_unsat() {
     let prem = Premiums::standard();
     let topo = two_way_topology();
     let pools = vec![pool(&["XY"]), pool(&["CAT"])];
-    let cfg = HybridCfg { restart: RestartCfg { seed: 1, temp: 6.0, cap: 1000 }, tail_size: 2, pool_cap: 0, prefix_hardest_first: false };
+    let cfg = HybridCfg { restart: RestartCfg { seed: 1, temp: 6.0, cap: 1000 }, tail_size: 2, pool_cap: 0, prefix_hardest_first: false, ground_once: false };
 
     let r = realise_hybrid(&topo, &prem, &pools, 100_000, &cfg);
     assert!(matches!(r.outcome, Outcome::Exhausted), "empty prefix + UNSAT tail = a support negative");
@@ -436,7 +436,7 @@ fn hybrid_tail_unsat_under_a_prefix_is_censored() {
     let prem = Premiums::standard();
     let topo = two_way_topology();
     let pools = vec![pool(&["XY"]), pool(&["CAT"])];
-    let cfg = HybridCfg { restart: RestartCfg { seed: 1, temp: 6.0, cap: 1000 }, tail_size: 1, pool_cap: 0, prefix_hardest_first: false };
+    let cfg = HybridCfg { restart: RestartCfg { seed: 1, temp: 6.0, cap: 1000 }, tail_size: 1, pool_cap: 0, prefix_hardest_first: false, ground_once: false };
 
     let r = realise_hybrid(&topo, &prem, &pools, 20, &cfg);
     assert!(matches!(r.outcome, Outcome::BudgetHit), "per-prefix UNSAT must never escalate to a support negative");
@@ -451,7 +451,7 @@ fn hybrid_is_seed_deterministic() {
     let prem = Premiums::standard();
     let topo = two_way_topology();
     let pools = vec![pool(&["AE", "JZ"]), pool(&["AJA", "BAB"])];
-    let cfg = HybridCfg { restart: RestartCfg { seed: 999, temp: 12.0, cap: 1000 }, tail_size: 1, pool_cap: 0, prefix_hardest_first: false };
+    let cfg = HybridCfg { restart: RestartCfg { seed: 999, temp: 12.0, cap: 1000 }, tail_size: 1, pool_cap: 0, prefix_hardest_first: false, ground_once: false };
 
     let a = realise_hybrid(&topo, &prem, &pools, 100_000, &cfg).into_fill().expect("fill");
     let b = realise_hybrid(&topo, &prem, &pools, 100_000, &cfg).into_fill().expect("fill");
@@ -477,12 +477,60 @@ fn hybrid_tail_inherits_depleted_bag_and_blanks() {
         turns: vec![opener('H', 7, 7, 2), crossing(2, 'V', 6, 8, 3, 2, 1, 2)],
     };
     let pools = vec![pool(&["QI"]), pool(&["QIS"])];
-    let cfg = HybridCfg { restart: RestartCfg { seed: 1, temp: 6.0, cap: 1000 }, tail_size: 1, pool_cap: 0, prefix_hardest_first: false };
+    let cfg = HybridCfg { restart: RestartCfg { seed: 1, temp: 6.0, cap: 1000 }, tail_size: 1, pool_cap: 0, prefix_hardest_first: false, ground_once: false };
 
     let fill = realise_hybrid(&topo, &prem, &pools, 100_000, &cfg)
         .into_fill()
         .expect("feasible by spending one blank in the tail");
     let n_blanks: usize = fill.blanks.iter().map(Vec::len).sum();
     assert_eq!(n_blanks, 1, "the prefix used the one Q; the tail must blank its Q");
+    assert_eq!(fill.score, 125);
+}
+
+/// The ground-once tail solver (research/0011, `ground_once: true`) is verdict-
+/// identical to the per-call `solve_tail`: it grounds the tail's structure once and
+/// re-solves under assumptions (pins as `pin` externals, the prefix's bag draw as
+/// `consumed` cover-units, the residual blank budget as `usable` tokens). This A/B
+/// re-runs every hybrid scenario above through the cached path and asserts the same
+/// outcome — exercising pins, the degenerate empty-prefix solve, per-prefix UNSAT
+/// censoring, and the depleted-bag/blank cover.
+#[test]
+fn ground_once_matches_solve_tail() {
+    let prem = Premiums::standard();
+    let cfg = |seed, temp, tail_size| HybridCfg {
+        restart: RestartCfg { seed, temp, cap: 1000 },
+        tail_size,
+        pool_cap: 0,
+        prefix_hardest_first: false,
+        ground_once: true,
+    };
+
+    // (1) SAT with two prefix-facing pins: RYE must agree with both R and E.
+    let topo = double_pin_topology();
+    let pools = vec![pool(&["BCD"]), pool(&["BAR"]), pool(&["DOE"]), pool(&["RYA", "QYE", "RYE"])];
+    let fill = realise_hybrid(&topo, &prem, &pools, 100_000, &cfg(1, 6.0, 1)).into_fill().expect("fill");
+    assert_eq!(fill.words, vec!["BCD", "BAR", "DOE", "RYE"].into_iter().map(String::from).collect::<Vec<_>>());
+
+    // (2) Degenerate empty prefix over an UNSAT topology: a real support Exhausted.
+    let topo = two_way_topology();
+    let pools = vec![pool(&["XY"]), pool(&["CAT"])];
+    let r = realise_hybrid(&topo, &prem, &pools, 100_000, &cfg(1, 6.0, 2));
+    assert!(matches!(r.outcome, Outcome::Exhausted), "ground-once empty prefix + UNSAT tail = Exhausted");
+
+    // (3) Non-empty prefix, UNSAT tail: censored BudgetHit, never a false Exhausted.
+    let r = realise_hybrid(&topo, &prem, &pools, 20, &cfg(1, 6.0, 1));
+    assert!(matches!(r.outcome, Outcome::BudgetHit), "per-prefix UNSAT stays censored under ground-once");
+
+    // (4) Depleted bag + blanks: the consumed/usable externals must reproduce the
+    // forced blank and the exact 125 score (the per-call path's result).
+    let topo = Topology {
+        n: 15,
+        k: 2,
+        m: 2,
+        turns: vec![opener('H', 7, 7, 2), crossing(2, 'V', 6, 8, 3, 2, 1, 2)],
+    };
+    let pools = vec![pool(&["QI"]), pool(&["QIS"])];
+    let fill = realise_hybrid(&topo, &prem, &pools, 100_000, &cfg(1, 6.0, 1)).into_fill().expect("fill");
+    assert_eq!(fill.blanks.iter().map(Vec::len).sum::<usize>(), 1, "tail must blank its Q under ground-once");
     assert_eq!(fill.score, 125);
 }

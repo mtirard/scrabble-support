@@ -91,6 +91,13 @@ tractable** (one larger one-time grounding, then cheap solves, instead of thousa
 re-groundings). It is **verdict-identical** to today, so it needs only a verdict+speed check on
 the harvested set, *not* an expensive m=14 rate re-run. This is the priority next step.
 
+**Implemented and measured in `0012`** (`solve::TailGround`, `REALISE_TAIL_GROUND=1`). The
+verdict-identity holds (rate unchanged at 14/24) and the churn supports win 3–7× (the worst,
+1725 s, → 237 s). Two corrections to the hope above: re-solves are *not* near-free — keeping
+the full pool moves ~40 ms/call of clasp work onto the critical path (which is *where the
+deferred clasp levers can now finally help*); and the one-time full-pool grounding (13–43 s)
+taxes quick-realized supports. See `0012`.
+
 ## Reproduce
 
 ```
