@@ -161,8 +161,14 @@ fn build_program(
         for (c, word) in pool.iter().enumerate() {
             debug_assert_eq!(word.len(), turn.word.length, "pool word wrong length");
             s.push_str(&format!("cand({id},{c}).\n"));
-            let sc = turn_score(prem, turn, word, &[]);
-            s.push_str(&format!("score({id},{c},{sc}).\n"));
+            // `score` facts are only read by the `#maximize` directive; in
+            // feasibility mode (the hybrid tail, [`solve_tail`]) they are dead
+            // weight that gringo still grounds — and grounding, not search, is the
+            // tail's wall (research/0011). Emit them only when maximizing.
+            if maximize {
+                let sc = turn_score(prem, turn, word, &[]);
+                s.push_str(&format!("score({id},{c},{sc}).\n"));
+            }
             let cc = contrib_counts(turn, word);
             for i in 0..26 {
                 if cc[i] > 0 {
@@ -1056,6 +1062,15 @@ fn solve_tail(
     }
 
     let program = build_program(&turns, &pools_b, prem, remcap, budget, &edges, &[], false);
+    // Harvest hot tail programs for offline clingo-config benchmarking (research/0010
+    // handoff C). REALISE_DUMP_TAIL=<dir> writes each generated tail program to
+    // <dir>/tail_<n>.lp; label SAT/UNSAT offline via the clingo CLI. Off by default.
+    if let Ok(dir) = std::env::var("REALISE_DUMP_TAIL") {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let n = N.fetch_add(1, Ordering::Relaxed);
+        let _ = std::fs::write(format!("{dir}/tail_{n:05}.lp"), &program);
+    }
     let choice = solve_choices(&program, false)?;
 
     let tail_words: Vec<String> =
