@@ -105,28 +105,45 @@ remove the residual solving cost, and only together do they make `t=6` cheap.
 
 `0010` could not run `t=6` at all (per-call: "intractable, killed at >1.5 h") — thousands of
 re-draws each re-grounding an even bigger 6-turn tail. Ground-once pays that grounding once,
-so `t=6` becomes affordable. On the first 7 supports (seed 101):
+so `t=6` becomes affordable, and the **full 24-support `t=6` m=14 sweep finishes in 62 min**:
 
-| | t=5 (per-call / ground-once) | t=6 (ground-once) |
+| realiser | m=14 realized | wall |
 |---|---|---|
-| realized | 3/7 | **7/7** |
-| support #6 (t=5 churn, 5466 calls, BudgetHit) | 237 s, **unrealized** | 35 calls, 77 s, **Realized** |
-| wall (7 supports) | — | **539 s (9 min)** |
+| restart (`0009`) | 8/24 (33%) | — |
+| hybrid t=5 | 14/24 (58%) | 1352 s (ground-once) |
+| **hybrid t=6 (ground-once)** | **21/24 (88%)** | **3714 s (62 min)** |
 
-Every t=5 BudgetHit among these (#2,#3,#5,#6) **flips to Realized at t=6**: the larger tail
-finally contains the whole bag-coordination zone (`0010`'s thesis), so Clingo finds the
-witness directly instead of the prefix churning around a too-small tail. This is exactly the
-ceiling `0010`/handoff set — "t=6 tractable, rate > 14/24" — and ground-once is the enabler
-that makes it reachable. (Full 24-support t=6 rate: pending a longer run; 7/7 on a sample
-that was 3/7 at t=5 already shows the direction.)
+**`t=6` lifts m=14 realization from 14/24 to 21/24 — the best result in the project, +7
+supports over `t=5`** (2 of the remaining 3 are tail-censored BudgetHit, 1 is prefix-thrash).
+The larger tail finally contains the whole bag-coordination zone (`0010`'s thesis), so Clingo
+finds the witness directly instead of the prefix churning around a too-small tail.
+
+This is only reachable because ground-once removes the grounding wall: at `t=6` the one-time
+grounding is large (support #1's tail alone ~600 s) and the churn is extreme (support #13
+realized only after **27 545** Clingo calls) — per-call would re-ground that thousands of
+times over (the `0010` `>1.5 h` kill). Ground-once grounds each tail once and re-solves.
+This is exactly the ceiling `0010`/handoff set — "`t=6` tractable, rate > 14/24" — cleared.
 
 ## Status / next
 
-`REALISE_TAIL_GROUND=1` opt-in; default stays per-call (`solve_tail`) — ground-once is a net
-win on a churn-heavy sweep but taxes realized supports, so the right default depends on the
-workload (and on landing the clasp lever that removes its residual per-call cost). Next:
-(a) a clasp-config A/B **on the ground-once full-pool program** (now that solving is the
-cost); (b) the cover propagator as the real ceiling for `t=6`.
+`REALISE_TAIL_GROUND=1` opt-in; default stays per-call (`solve_tail`). At `t=5` the choice is
+workload-dependent (net win on a churn-heavy sweep, but taxes quick-realized supports). At
+**`t≥6` it is not a choice — ground-once is the only way the run finishes at all**, and `t=6`
+is the better operating point (21/24 vs 14/24), so for the realization frontier ground-once
+*is* the path. Next, in priority order:
+- **Cut the one-time grounding** — the single remaining tax (13 s at `t=5`, ~600 s at `t=6`
+  for the worst tail), and now also the largest single cost at `t=6`. The full-bag-feasible
+  pool can't be shrunk soundly call-invariantly, but the grounding itself could be made
+  incremental, or the cover moved to a propagator (next item) so `contrib` need not ground.
+- **Clasp lever on the ground-once full-pool program.** `0011` ruled clasp config *out* on
+  the per-call (filtered) program — but ground-once keeps the **full** pool, so per-call
+  solving is now genuine clasp work (42–270 ms), back on the critical path. A `--configuration`
+  / `--heuristic=Domain` A/B or a **cover propagator** (enforce `#sum ≤ bag+blanks` in Rust,
+  never grounding `contrib`) now composes with ground-once: the first removes the grounding
+  wall, the second removes both the residual per-call solve *and* the one-time grounding. Only
+  together do they make `t=6`/`t=7` cheap. This is where the original handoff-C levers finally
+  apply — one regime later than expected.
+- **t=7** — with `t=6` at 21/24, the next tail step is the obvious frontier probe.
 
 ## Reproduce
 
