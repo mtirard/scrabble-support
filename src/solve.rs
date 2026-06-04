@@ -27,7 +27,13 @@
 
 use std::collections::HashMap;
 
-use clingo::{control, Control, Part, ShowType, SolveMode, SolverLiteral, TruthValue};
+use clingo::{
+    control, control_with_context, defaults, ClauseType, Control, ControlCtx, GenericControl,
+    Part, PropagateControl, PropagateInit, Propagator, ShowType, Signature, SolveMode,
+    SolverLiteral, TruthValue,
+};
+use std::cell::RefCell;
+use std::rc::Rc;
 
 use crate::fill::{filter_candidates, turn_cells, turn_score};
 use crate::premium::Premiums;
@@ -910,6 +916,9 @@ fn hybrid_cfg() -> HybridCfg {
         // verdict-identical to the per-call `solve_tail`, but it stops re-grounding the
         // invariant candidate structure on every prefix re-draw. Opt-in until validated.
         ground_once: std::env::var("REALISE_TAIL_GROUND").is_ok(),
+        // Cover-as-propagator variant of ground-once (research/0013): no `#sum`/`contrib`
+        // in the grounding. Opt-in; measured against TailGround for verdict-identity.
+        tail_prop: std::env::var("REALISE_TAIL_PROP").is_ok(),
     }
 }
 
@@ -1006,6 +1015,11 @@ pub struct HybridCfg {
     /// ([`TailGround`], research/0011) instead of re-grounding per prefix
     /// ([`solve_tail`]). Verdict-identical; far cheaper on churn supports.
     pub ground_once: bool,
+    /// Like `ground_once`, but enforce the tile cover in a [`CoverProp`] propagator
+    /// rather than a ground `#sum` ([`TailGroundProp`], research/0013). Removes the
+    /// cover from the grounding (51% of the one-time cost). Requires `pool_cap == 0`;
+    /// takes precedence over `ground_once` when both are set.
+    pub tail_prop: bool,
 }
 
 /// Solve the hybrid *tail* — the `tail` turns (real turn indices, the suffix of the
@@ -1340,6 +1354,366 @@ blanks_on(L,BC) :- letter(L), BC = #count{ I : blanktok(I,L) }.
     }
 }
 
+/// Per-call parameters the cover propagator reads (injected by [`TailGroundProp`]
+/// before each re-solve via shared interior mutability — the propagator is owned by
+/// Clingo after registration, so this `Rc<RefCell<…>>` is how the varying bag
+/// residual and blank budget reach it without re-grounding).
+#[derive(Default)]
+struct CoverParams {
+    draw: [i32; 26],
+    budget: i32,
+}
+
+/// Theory propagator enforcing the tile cover `Σ_L max(0, demand[L] + draw[L] −
+/// fullbag[L]) ≤ budget` in Rust instead of as a ground `#sum` (research/0013). The
+/// `#sum` aggregate instantiates one element per (candidate, letter) — ~1.2M on a
+/// t=5 tail, 51% of the grounding — and that instantiation is invariant under fact
+/// dedup. Moving it to a propagator emits *zero* `contrib` facts and no cover rule,
+/// removing both the aggregate grounding and the per-call full-pool solve of it.
+///
+/// `demand[L]` is the summed per-letter contribution of the currently-true `play`
+/// atoms (≤ one per turn). The deficit (blanks float to any letter, so the minimum
+/// blanks needed is the summed per-letter shortfall) is **monotonic** in the set of
+/// assigned plays — contrib ≥ 0 — so a partial assignment that already overflows can
+/// be refuted immediately, giving early pruning the native `#sum` also has. Verdict-
+/// identical to [`TailGround`]'s `#sum` cover at every total assignment.
+struct CoverProp {
+    /// (turn id, candidate index) -> contrib vector, supplied at construction.
+    contrib_by_cand: HashMap<(usize, usize), [i16; 26]>,
+    /// solver-literal integer of a true `play` atom -> its contrib vector. Built once
+    /// at the first `init` (mapping is grounding-invariant); reused across re-solves.
+    lit_contrib: HashMap<i32, [i16; 26]>,
+    mapped: bool,
+    /// Running per-letter demand from the currently-true plays, and the plays
+    /// themselves (for the conflict nogood). Reset each `init` (i.e. each re-solve).
+    total: [i32; 26],
+    assigned: Vec<SolverLiteral>,
+    params: Rc<RefCell<CoverParams>>,
+}
+
+impl CoverProp {
+    fn new(contrib_by_cand: HashMap<(usize, usize), [i16; 26]>, params: Rc<RefCell<CoverParams>>) -> CoverProp {
+        CoverProp {
+            contrib_by_cand,
+            lit_contrib: HashMap::new(),
+            mapped: false,
+            total: [0; 26],
+            assigned: Vec::new(),
+            params,
+        }
+    }
+    /// Current cover deficit (minimum blanks the played tiles would need).
+    fn deficit(&self, draw: &[i32; 26]) -> i32 {
+        let mut d = 0;
+        for i in 0..26 {
+            let need = self.total[i] + draw[i] - BAG[i] as i32;
+            if need > 0 {
+                d += need;
+            }
+        }
+        d
+    }
+}
+
+impl Propagator for CoverProp {
+    fn init(&mut self, init: &mut PropagateInit) -> bool {
+        // Reset the running cover state for this solve. The literal->contrib mapping
+        // is grounding-invariant, so build it only once (re-mapping every re-solve
+        // would reintroduce the per-call cost ground-once exists to remove).
+        self.total = [0; 26];
+        self.assigned.clear();
+        if self.mapped {
+            return true;
+        }
+        let sig = Signature::new("play", 2, true).expect("play sig");
+        let atoms = init.symbolic_atoms().expect("symbolic atoms");
+        let mut it = atoms.iter_with_signature(sig).expect("play iter");
+        let mut watches = Vec::new();
+        while let Some(item) = it.next() {
+            let sym = item.symbol().expect("play symbol");
+            let args = sym.arguments().expect("play args");
+            let t = args[0].number().expect("t") as usize;
+            let c = args[1].number().expect("c") as usize;
+            let contrib = match self.contrib_by_cand.get(&(t, c)) {
+                Some(&v) => v,
+                None => continue,
+            };
+            let slit = init.solver_literal(item.literal().expect("play lit")).expect("solver lit");
+            self.lit_contrib.insert(slit.get_integer(), contrib);
+            watches.push(slit);
+        }
+        for slit in watches {
+            init.add_watch(slit).expect("add watch");
+        }
+        self.mapped = true;
+        true
+    }
+
+    fn propagate(&mut self, control: &mut PropagateControl, changes: &[SolverLiteral]) -> bool {
+        for &lit in changes {
+            if let Some(&contrib) = self.lit_contrib.get(&lit.get_integer()) {
+                for i in 0..26 {
+                    self.total[i] += contrib[i] as i32;
+                }
+                self.assigned.push(lit);
+            }
+        }
+        let params = self.params.borrow();
+        if self.deficit(&params.draw) > params.budget {
+            // The played tiles overflow the bag beyond what blanks can cover: this set
+            // of plays cannot co-occur. The clause is falsified by the current
+            // assignment (all `assigned` are true), so it forces a backtrack.
+            let clause: Vec<SolverLiteral> = self.assigned.iter().map(|l| l.negate()).collect();
+            match control.add_clause(&clause, ClauseType::Learnt) {
+                Ok(false) => return true,
+                Ok(true) => {}
+                Err(_) => return false,
+            }
+            match control.propagate() {
+                Ok(false) => return true,
+                Ok(true) => {}
+                Err(_) => return false,
+            }
+        }
+        true
+    }
+
+    fn undo(&mut self, _control: &mut PropagateControl, changes: &[SolverLiteral]) {
+        for &lit in changes {
+            if let Some(&contrib) = self.lit_contrib.get(&lit.get_integer()) {
+                for i in 0..26 {
+                    self.total[i] -= contrib[i] as i32;
+                }
+                if let Some(pos) = self.assigned.iter().position(|&l| l == lit) {
+                    self.assigned.swap_remove(pos);
+                }
+            }
+        }
+    }
+}
+
+/// Control context carrying the cover propagator (the `clingo` crate attaches a
+/// propagator through a [`ControlCtx`]; the other slots use the no-op defaults).
+struct CoverCtx {
+    non: defaults::Non,
+    prop: CoverProp,
+}
+impl ControlCtx for CoverCtx {
+    type L = defaults::Non;
+    type P = CoverProp;
+    type O = defaults::Non;
+    type F = defaults::Non;
+    fn logger(&mut self) -> (&mut Self::L, u32) {
+        (&mut self.non, 0)
+    }
+    fn propagator(&mut self) -> (&mut Self::P, bool) {
+        (&mut self.prop, false)
+    }
+    fn observer(&mut self) -> (&mut Self::O, bool) {
+        (&mut self.non, false)
+    }
+    fn function_handler(&mut self) -> &mut Self::F {
+        &mut self.non
+    }
+}
+
+/// Ground-once tail solver with the tile cover in a [`CoverProp`] propagator rather
+/// than a ground `#sum` (research/0013, `REALISE_TAIL_PROP=1`). Same structure as
+/// [`TailGround`] — full-bag-feasible pool, pins/blank-budget vary per call — but the
+/// program emits no `contrib`/`consumed`/`usable`/`blanktok` facts and no cover rule:
+/// just `cand`/`char`/`cross` + the choice and crossing constraints, with the cover
+/// enforced in Rust. The bag residual and blank budget reach the propagator through a
+/// shared [`CoverParams`] cell set before each solve.
+///
+/// **MEASURED NEGATIVE — opt-in artifact only, not a usable path (research/0013).**
+/// It is verdict-identical (see `tail_prop_matches_ground_once`) and it does cut the
+/// one-time grounding (the `#sum` cover is 51% of it), but per-call *solving* blows up:
+/// support #1 (12 s / 11 calls under [`TailGround`]) did not finish in >200 s. The
+/// UNSAT tail solves the native `#sum` refutes in ~0 ms (research/0011) explode because
+/// [`CoverProp`] only learns a per-tuple nogood over the ~5 played atoms when an
+/// assignment overflows — refuting UNSAT over a 42 k-candidate pool needs astronomically
+/// many such nogoods, whereas clasp's `#sum` reasons about the *bound*. Removing the
+/// `#sum` removes the very propagation that made solving free. A propagator that could
+/// win would have to replicate clasp's weight-constraint *propagation* (bound-based
+/// value pruning), not just detect conflicts — a far larger undertaking whose only
+/// payoff is the one-time grounding. Kept behind the flag as the tested base for that.
+struct TailGroundProp {
+    ctl: Option<GenericControl<CoverCtx>>,
+    tail: Vec<usize>,
+    turn_ids: Vec<usize>,
+    pool: Vec<Vec<String>>,
+    pins: Vec<Vec<(usize, usize, usize)>>,
+    pin_lit: HashMap<(usize, usize, usize), SolverLiteral>,
+    params: Rc<RefCell<CoverParams>>,
+}
+
+impl TailGroundProp {
+    fn new(topo: &Topology, tail: &[usize], pools: &[Vec<String>]) -> TailGroundProp {
+        let tail_ids: std::collections::HashSet<usize> =
+            tail.iter().map(|&i| topo.turns[i].id).collect();
+        let full = bag_caps();
+        let mut s = String::new();
+        s.push_str(&format!("#external usable(1..{BLANKS}).\n")); // kept inert: see note below
+
+        // Same crossing-cell bookkeeping as TailGround::new — char on both endpoints.
+        let mut char_pos: HashMap<usize, Vec<usize>> = HashMap::new();
+        for &ti in tail {
+            let turn = &topo.turns[ti];
+            for o in &turn.word.overlaps {
+                char_pos.entry(turn.id).or_default().push(o.index);
+                if tail_ids.contains(&o.cross_turn) {
+                    char_pos.entry(o.cross_turn).or_default().push(o.cross_index);
+                }
+            }
+        }
+        for v in char_pos.values_mut() {
+            v.sort_unstable();
+            v.dedup();
+        }
+
+        let mut pool: Vec<Vec<String>> = Vec::with_capacity(tail.len());
+        let mut pins: Vec<Vec<(usize, usize, usize)>> = Vec::with_capacity(tail.len());
+        let mut turn_ids: Vec<usize> = Vec::with_capacity(tail.len());
+        let mut contrib_by_cand: HashMap<(usize, usize), [i16; 26]> = HashMap::new();
+        for &ti in tail {
+            let turn = &topo.turns[ti];
+            let id = turn.id;
+            turn_ids.push(id);
+            let raw = &pools[id - 1];
+            let words: Vec<String> =
+                feasible_filter(turn, raw, &full, BLANKS).into_iter().map(|k| raw[k].clone()).collect();
+            let positions = char_pos.get(&id).cloned().unwrap_or_default();
+            s.push_str(&format!("turn({id}).\n"));
+            for (c, word) in words.iter().enumerate() {
+                s.push_str(&format!("cand({id},{c}).\n"));
+                // contrib lives in the propagator, NOT the ground program.
+                let cc = contrib_counts(turn, word);
+                let mut v = [0i16; 26];
+                for i in 0..26 {
+                    v[i] = cc[i] as i16;
+                }
+                contrib_by_cand.insert((id, c), v);
+                for &p in &positions {
+                    let l = li(word.as_bytes()[p - 1]);
+                    s.push_str(&format!("char({id},{c},{p},{}).\n", lc(l)));
+                }
+            }
+            let mut my_pins = Vec::new();
+            for o in &turn.word.overlaps {
+                if tail_ids.contains(&o.cross_turn) {
+                    s.push_str(&format!("cross({id},{},{},{}).\n", o.index, o.cross_turn, o.cross_index));
+                } else {
+                    my_pins.push((o.index, o.cross_turn, o.cross_index));
+                    for i in 0..26 {
+                        s.push_str(&format!("#external pin({id},{},{}).\n", o.index, lc(i)));
+                    }
+                }
+            }
+            pool.push(words);
+            pins.push(my_pins);
+        }
+
+        // No `contrib`/`consumed`/`usable`/`blanktok`/`#sum`: the cover is the
+        // propagator's job. `usable` is declared (above) only so the symbol exists and
+        // never grounds a cover — it is otherwise inert. The pin constraint uses the
+        // derived `crosschar` (research/0013), same as TailGround.
+        s.push_str(
+            "\
+1 { play(T,C) : cand(T,C) } 1 :- turn(T).
+crosschar(T,P,L) :- play(T,C), char(T,C,P,L).
+:- cross(T1,P1,T2,P2), crosschar(T1,P1,L1), crosschar(T2,P2,L2), L1 != L2.
+:- pin(T,P,L), crosschar(T,P,L2), L2 != L.
+#show play/2.
+",
+        );
+
+        let params = Rc::new(RefCell::new(CoverParams::default()));
+        let ctx = CoverCtx { non: defaults::Non, prop: CoverProp::new(contrib_by_cand, params.clone()) };
+        let mut ctl = control_with_context(vec![], ctx).expect("control_with_context");
+        ctl.add("base", &[], &s).expect("add prop program");
+        let part = Part::new("base", vec![]).expect("part");
+        ctl.ground(&[part]).expect("ground prop tail");
+
+        let mut pin_lit = HashMap::new();
+        {
+            let atoms = ctl.symbolic_atoms().expect("symbolic atoms");
+            for atom in atoms.iter().expect("atoms iter") {
+                let sym = atom.symbol().expect("symbol");
+                if sym.name().ok() != Some("pin") {
+                    continue;
+                }
+                let a = sym.arguments().expect("pin args");
+                let letter = (a[2].name().expect("ln").as_bytes()[0] - b'a') as usize;
+                pin_lit.insert(
+                    (a[0].number().expect("t") as usize, a[1].number().expect("p") as usize, letter),
+                    atom.literal().expect("literal"),
+                );
+            }
+        }
+
+        TailGroundProp { ctl: Some(ctl), tail: tail.to_vec(), turn_ids, pool, pins, pin_lit, params }
+    }
+
+    /// Re-solve for one prefix commit. Verdict matches [`TailGround::solve`].
+    fn solve(
+        &mut self,
+        topo: &Topology,
+        prem: &Premiums,
+        words: &[String],
+        remcap: &[u32; 26],
+        budget: u32,
+    ) -> Option<(Vec<String>, Vec<Vec<usize>>)> {
+        // Inject this prefix's bag residual and blank budget into the propagator.
+        {
+            let mut p = self.params.borrow_mut();
+            for i in 0..26 {
+                p.draw[i] = (BAG[i] as u32).saturating_sub(remcap[i]) as i32;
+            }
+            p.budget = budget as i32;
+        }
+        // Pins: committed parent letters as true externals (default-false otherwise).
+        let mut active: Vec<SolverLiteral> = Vec::new();
+        for (k, ps) in self.pins.iter().enumerate() {
+            let id = self.turn_ids[k];
+            for &(p, parent, parent_idx) in ps {
+                let l = li(words[parent - 1].as_bytes()[parent_idx - 1]);
+                match self.pin_lit.get(&(id, p, l)) {
+                    Some(&lit) => active.push(lit),
+                    None => return None, // committed letter never appears at p: tail UNSAT
+                }
+            }
+        }
+        {
+            let ctl = self.ctl.as_mut().expect("prop control");
+            for &lit in &active {
+                ctl.assign_external(lit, TruthValue::True).expect("assign true");
+            }
+        }
+        let ctl = self.ctl.take().expect("prop control");
+        let mut handle = ctl.solve(SolveMode::YIELD, &[]).expect("solve prop tail");
+        handle.resume().expect("resume");
+        let choice = match handle.model() {
+            Ok(Some(model)) => Some(read_choice(model)),
+            Ok(None) => None,
+            Err(e) => panic!("clingo model error: {e}"),
+        };
+        self.ctl = Some(handle.close().expect("close"));
+        {
+            let ctl = self.ctl.as_mut().expect("prop control");
+            for &lit in &active {
+                ctl.assign_external(lit, TruthValue::False).expect("assign false");
+            }
+        }
+        let choice = choice?;
+
+        let turns: Vec<&Turn> = self.tail.iter().map(|&i| &topo.turns[i]).collect();
+        let tail_words: Vec<String> =
+            self.turn_ids.iter().enumerate().map(|(k, &id)| self.pool[k][choice[&id]].clone()).collect();
+        let tail_blanks = place_blanks(&turns, prem, &tail_words, remcap);
+        Some((tail_words, tail_blanks))
+    }
+}
+
 /// Inner-loop instrumentation for one [`realise_hybrid`] call (research/0010): how
 /// the outer restart loop actually breaks down — printed under `REALISE_TRACE` so
 /// the failure mode (prefix-thrash vs tail-UNSAT-churn vs slow-Clingo) is legible
@@ -1445,10 +1819,22 @@ pub fn realise_hybrid(
     // uncapped pool (it grounds the full feasible pool by design). The grounding is
     // *lazy* — built on the first actual tail solve — so a prefix-thrash support that
     // never reaches Clingo pays nothing. A small closure dispatches the active path.
-    let want_ground = cfg.ground_once && cfg.pool_cap == 0;
+    // `tail_prop` (cover-as-propagator, research/0013) takes precedence over plain
+    // `ground_once`; both require an uncapped pool. Each grounds lazily on the first
+    // real tail solve, so prefix-thrash supports never pay for it.
+    let want_prop = cfg.tail_prop && cfg.pool_cap == 0;
+    let want_ground = cfg.ground_once && cfg.pool_cap == 0 && !want_prop;
     let mut tg: Option<TailGround> = None;
-    let solve_one = |tg: &mut Option<TailGround>, words: &[String], remcap: &[u32; 26], budget: u32| {
-        if want_ground {
+    let mut tgp: Option<TailGroundProp> = None;
+    let solve_one = |tg: &mut Option<TailGround>,
+                     tgp: &mut Option<TailGroundProp>,
+                     words: &[String],
+                     remcap: &[u32; 26],
+                     budget: u32| {
+        if want_prop {
+            tgp.get_or_insert_with(|| TailGroundProp::new(topo, &tail, pools))
+                .solve(topo, prem, words, remcap, budget)
+        } else if want_ground {
             tg.get_or_insert_with(|| TailGround::new(topo, &tail, pools))
                 .solve(topo, prem, words, remcap, budget)
         } else {
@@ -1462,7 +1848,7 @@ pub fn realise_hybrid(
     if prefix_len == 0 {
         let blank = vec![String::new(); n];
         let tc = std::time::Instant::now();
-        let tail_r = solve_one(&mut tg, &blank, &bag_caps(), BLANKS);
+        let tail_r = solve_one(&mut tg, &mut tgp, &blank, &bag_caps(), BLANKS);
         st.outer = 1;
         st.record_tail(tc.elapsed().as_nanos(), tail_r.is_some());
         let total = t0.elapsed().as_nanos();
@@ -1534,7 +1920,7 @@ pub fn realise_hybrid(
             }
             PrefixOutcome::Done { words, blanks, remcap, budget } => {
                 let tc = std::time::Instant::now();
-                let tail_r = solve_one(&mut tg, &words, &remcap, budget);
+                let tail_r = solve_one(&mut tg, &mut tgp, &words, &remcap, budget);
                 st.record_tail(tc.elapsed().as_nanos(), tail_r.is_some());
                 match tail_r {
                     Some((tw, tb)) => {

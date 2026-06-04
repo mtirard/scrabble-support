@@ -105,23 +105,62 @@ At t=6 the one-time grounding is the dominant cost (the worst tail ~600 s, `0012
 ~30% off it is the largest single saving available without new machinery, and it composes with
 everything below.
 
-## The real ceiling: a cover propagator (Lever 2), now quantified
+## The cover propagator (Lever 2): built, verdict-identical — and a catastrophic solving regression
 
-Stacking the pin-rewrite with removing the `#sum` cover entirely (what a custom theory
-propagator does — hold each candidate's contrib as a packed `[u8;26]` in Rust, maintain
-running per-letter consumption as `play` atoms are decided, fail the branch when
-`Σ contrib + prefix_draw − fullbag > blank_budget`) takes the same tail from **13.52 s → 2.48 s
-(−82%)**, ground-program size 8.83 M → 1.14 M lines, RSS 411 → 134 MB. This removes *both* the
-51% aggregate grounding *and* the per-call full-pool solving cost `0012` measured (42–270 ms,
-the cost ground-once moved onto the critical path), and composes with the pin-rewrite. The
-`clingo` 0.8 crate exposes the needed surface (`Control::register_propagator`, the `Propagator`
-trait `init`/`propagate`/`undo`/`check`, `PropagateInit::{add_watch, solver_literal}`,
-`PropagateControl::add_clause`), so it is buildable. The cover is not a plain per-letter cap —
-the 2 blanks float to any letter — so the propagator's test is the deficit form
-`Σ_L max(0, demand[L] − fullbag[L]) ≤ budget`, checked incrementally on partial assignments
-for early pruning and fully at `check`. This is the session's high-ceiling follow-up; it must
-stay verdict-identical (extend `ground_once_matches_solve_tail`, then the byte-identical
-per-support A/B).
+Built it (`solve::CoverProp` + `TailGroundProp`, `REALISE_TAIL_PROP=1`): the cover
+`Σ_L max(0, demand[L] + draw[L] − fullbag[L]) ≤ budget` (blanks float, so the minimum
+blanks needed is the summed per-letter shortfall — the exact feasibility condition,
+provably equivalent to the `#sum`/`blanktok` encoding) enforced in a Rust theory
+propagator that watches `play` literals, keeps a running `[i16;26]` demand, and refutes
+an assignment whose deficit exceeds the budget. The program emits **no**
+`contrib`/`consumed`/`usable`/`blanktok` facts and no `#sum`. The deficit is monotonic in
+the assigned plays (contrib ≥ 0), so partial-assignment overflows are refuted early.
+
+**It is verdict-identical** — `tail_prop_matches_ground_once` (tests/solve.rs) reproduces
+all four `TailGround` scenarios, including the depleted-bag/blank deficit cover, instantly
+at small scale. **And on the real workload it is unusable:** support #1 — 12 s / 11 calls
+under `TailGround` — **did not finish in >200 s** under the propagator (the run never
+completed a single support). The grounding offline-measured at 2.48 s; the *solving* is
+what explodes.
+
+The mechanism is fundamental, not a bug. The tail solves are UNSAT-dominated (every churn
+call is UNSAT; the realized supports are mostly UNSAT calls with one SAT). `0011` measured
+clasp *solving* these at ~0 ms — **because the `#sum` weight constraint propagates the
+per-letter bound natively**, pruning the search before it branches. `CoverProp`, having no
+bound visible to clasp, can only *detect* an overflow once ~5 `play` atoms are assigned and
+hand back a nogood over those specific atoms. Refuting UNSAT over a pool of ~42 000
+candidates per turn then requires learning an astronomical number of per-tuple nogoods —
+clasp never finishes. **The `#sum` is not overhead to be removed; it is the propagation
+that makes the UNSAT refutation free. Removing it to save grounding trades a 51% grounding
+cut for an unbounded solving blowup on exactly the churn supports that are the cost.**
+This also reinterprets `0011`'s "solving ≈ 0 ms": that was *because of* the `#sum`
+propagation, not evidence the cover is cheap to enforce by other means.
+
+A propagator could in principle still win the one-time grounding **without** the solving
+regression — but only by replicating clasp's weight-constraint *propagation* (bound-based
+value pruning: when the assigned demand plus the minimum forced demand of the unassigned
+turns would overflow a letter, prune the offending candidate values), not merely detecting
+conflicts at overflow. That is a large undertaking whose entire payoff is the one-time
+grounding (9.4 s post-pin-rewrite at t=5, ~420 s at t=6) while risking the per-call solving
+the native `#sum` already makes free. The naive conflict-only propagator is a dead end; it
+is retained behind `REALISE_TAIL_PROP` only as the tested base for that harder version.
+
+## The grounding ceiling, for reference (a *grounding* number, not a solving one)
+
+Removing the `#sum` cover entirely is what set the −82% ceiling earlier in the table —
+but that is a **gringo** number: it measures only how cheap the program is to *ground*,
+not to solve. The catastrophic-solving result above is the reminder that the two are not
+interchangeable (the whole point of this doc). A propagator that wanted that grounding win
+*and* kept solving fast could not stop at conflict detection — it would have to propagate
+the per-letter bound the way clasp's native `#sum` does: when the assigned demand plus the
+minimum forced demand of the still-unassigned turns would overflow letter L, prune every
+candidate value that pushes L over (and learn the reason). That is reimplementing weight-
+constraint propagation in Rust over a packed `[u8;26]` per candidate — buildable on the
+crate surface already used here (`Propagator::{init,propagate,undo,check}`, `add_watch`,
+`solver_literal`, `add_clause`), but its entire payoff is the one-time grounding (9.4 s at
+t=5 post-rewrite, ~420 s at t=6), and it must not regress the per-call solving the `#sum`
+makes free. High-risk, t=6-only justified, and **not** the obvious next step the handoff
+assumed it was.
 
 ## Status / next
 
@@ -129,9 +168,14 @@ per-support A/B).
   `REALISE_DUMP_GROUND` harvest hook. Default still per-call (`REALISE_TAIL_GROUND` opt-in).
 - **Dropped:** `contrib` anagram-class factoring as a grounding-time lever (measured 5%); it
   survives only as a potential memory lever for t≥7.
-- **Next:** the cover propagator (−82% with the rewrite, ceiling 0.85 s) — the one lever that
-  attacks the aggregate-instantiation cost the fact view kept hiding, and the only path that
-  makes both the t=6 one-time grounding and the per-call solve cheap at once.
+- **Refuted:** the naive cover propagator (`REALISE_TAIL_PROP`) — cuts grounding 51% but the
+  UNSAT solving explodes (>200 s on a 12 s support); the `#sum` propagation it removes is what
+  made solving free. Kept behind the flag, tested and verdict-identical, as the base for a
+  bound-propagating version only if t=6/t=7 grounding becomes the binding constraint.
+- **Net for the frontier:** pin-rewrite is the banked win; the one-time grounding it leaves
+  (~420 s worst-tail at t=6) is now the standing tax, and there is no cheap, verdict-identical
+  way to remove it — the only lever left (bound-propagating cover) is the hard one above.
+  t=7 remains the obvious tail-size probe now that t=6 one-time grounding is 30% cheaper.
 
 ## Reproduce
 
@@ -147,4 +191,8 @@ f=/tmp/ground/ground_00000.lp
 gringo $f >/dev/null                                              # original
 sed 's/play(T,C), char(T,C,P,L2), L2 != L/crosschar(T,P,L2), L2 != L/' $f | gringo >/dev/null  # pin-rewrite
 grep -v '^contrib(' $f | grep -v '^:- letter(L), fullbag' | gringo >/dev/null                  # cover removed
+
+# propagator A/B (verdict-identical, but solving explodes — support #1 won't finish):
+#   add REALISE_TAIL_PROP=1 to the ground-once recipe above; compare per-support stats.
+cargo test --release --test solve tail_prop_matches_ground_once   # the verdict-identity guard
 ```
