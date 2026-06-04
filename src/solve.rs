@@ -1203,13 +1203,27 @@ letter(L) :- fullbag(L,_).
 1 { play(T,C) : cand(T,C) } 1 :- turn(T).
 crosschar(T,P,L) :- play(T,C), char(T,C,P,L).
 :- cross(T1,P1,T2,P2), crosschar(T1,P1,L1), crosschar(T2,P2,L2), L1 != L2.
-:- pin(T,P,L), play(T,C), char(T,C,P,L2), L2 != L.
+% Pin via the derived crosschar, NOT play(T,C),char(T,C,P,L2): the latter grounds
+% one constraint per (pin-letter x candidate) ~ 25*|pool| per pin position (5.3M
+% instances, 30% of the whole grounding on a t=5 tail). crosschar already projects
+% the played char onto (T,P), so this grounds ~26*26 per position (research/0013).
+:- pin(T,P,L), crosschar(T,P,L2), L2 != L.
 { blanktok(I,L) : letter(L) } 1 :- blankid(I), usable(I).
 blanks_on(L,BC) :- letter(L), BC = #count{ I : blanktok(I,L) }.
 :- letter(L), fullbag(L,FB), blanks_on(L,BC), #sum{ Cnt,p,T : play(T,C), contrib(T,C,L,Cnt) ; 1,q,K : consumed(L,K) } > FB + BC.
 #show play/2.
 ",
         );
+
+        // Harvest the once-ground full-bag program for offline grounding analysis
+        // (research/0012 Lever 1 — the contrib-dedup re-measurement must run on THIS
+        // full-pool program, not the pin/remcap-filtered per-call one). Off by default.
+        if let Ok(dir) = std::env::var("REALISE_DUMP_GROUND") {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            static N: AtomicUsize = AtomicUsize::new(0);
+            let n = N.fetch_add(1, Ordering::Relaxed);
+            let _ = std::fs::write(format!("{dir}/ground_{n:05}.lp"), &s);
+        }
 
         let mut ctl = control(vec![]).expect("clingo control");
         ctl.add("base", &[], &s).expect("add tail-ground program");
