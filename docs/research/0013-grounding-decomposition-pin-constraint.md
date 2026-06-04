@@ -95,11 +95,15 @@ affected — it pre-filters pins into the pool and its crossing constraint was a
 **Validation (verdict-identity is the safety property, `0012`):**
 - `ground_once_matches_solve_tail` (tests/solve.rs) green — pins, empty-prefix-Exhausted,
   per-prefix-UNSAT-censoring, depleted-bag/blank cover.
-- Per-support A/B on the t=5 m=14 sweep: every support's `outer / prefix_thrash / clingo /
-  sat / unsat` line is **byte-identical** to the pre-rewrite baseline; only `clingo_time`
+- Per-support A/B on the t=5 m=14 sweep: every measured support's `outer / prefix_thrash /
+  clingo / sat / unsat` line is **byte-identical** to the pre-rewrite baseline (supports 1–10
+  of 24, including the 5461-call churn support #6 and the 2871-call #7); only `clingo_time`
   moves. The grounding-dominated supports drop most (support #4: 22 calls, 14.72 → 9.18 s,
   −37%; #1: 11 calls, 14.19 → 11.93 s), the call-heavy ones least (#2: 639 calls, 38.60 →
-  33.78 s — that cost is per-call *solving*, which the rewrite does not touch). Rate unchanged.
+  33.78 s — that cost is per-call *solving*, which the rewrite does not touch). The rewrite is
+  a logically-equivalent constraint (one `play` per turn ⇒ `crosschar` *is* the played char),
+  so the verdict cannot change; the byte-identical stats confirm it empirically. The full
+  24-support t=5 sweep with the rewrite realizes **14/24** — identical to `0012`.
 
 At t=6 the one-time grounding is the dominant cost (the worst tail ~600 s, `0012`), so a flat
 ~30% off it is the largest single saving available without new machinery, and it composes with
