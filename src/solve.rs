@@ -1064,6 +1064,59 @@ fn solve_tail(
     Some((tail_words, tail_blanks))
 }
 
+/// Inner-loop instrumentation for one [`realise_hybrid`] call (research/0010): how
+/// the outer restart loop actually breaks down — printed under `REALISE_TRACE` so
+/// the failure mode (prefix-thrash vs tail-UNSAT-churn vs slow-Clingo) is legible
+/// rather than hidden inside the `restarts` count.
+#[derive(Default)]
+struct HybridStats {
+    /// Outer-loop iterations (= prefix attempts).
+    outer: usize,
+    /// Prefix attempts that hit the per-restart step cap without committing (Clingo
+    /// never ran) — the "greedy prefix thrashes" mode.
+    prefix_budgethit: usize,
+    /// Clingo tail-solves run (= prefix attempts that did commit).
+    clingo_calls: usize,
+    /// Of those, how many were SAT (0 or 1 — the first SAT returns).
+    clingo_sat: usize,
+    /// Total / max wall in Clingo, and the subtotal spent on UNSAT calls — the
+    /// "is it infeasible or just slow?" split.
+    clingo_ns: u128,
+    clingo_ns_max: u128,
+    clingo_unsat_ns: u128,
+}
+
+impl HybridStats {
+    fn record_tail(&mut self, dt: u128, sat: bool) {
+        self.clingo_calls += 1;
+        self.clingo_ns += dt;
+        self.clingo_ns_max = self.clingo_ns_max.max(dt);
+        if sat {
+            self.clingo_sat += 1;
+        } else {
+            self.clingo_unsat_ns += dt;
+        }
+    }
+    fn report(&self, n: usize, t: usize, label: &str, total_ns: u128) {
+        let ms = |x: u128| x as f64 / 1e6;
+        let unsat = self.clingo_calls - self.clingo_sat;
+        let unsat_avg = if unsat > 0 { ms(self.clingo_unsat_ns) / unsat as f64 } else { 0.0 };
+        eprintln!(
+            "hybrid n={n} t={t} -> {label}: outer={} prefix_thrash={} | clingo={} (sat={} unsat={}) \
+             clingo_time={:.2}s (unsat avg={:.1}ms max={:.1}ms) | greedy_time={:.2}s",
+            self.outer,
+            self.prefix_budgethit,
+            self.clingo_calls,
+            self.clingo_sat,
+            unsat,
+            ms(self.clingo_ns) / 1e3,
+            unsat_avg,
+            ms(self.clingo_ns_max),
+            (ms(total_ns) - ms(self.clingo_ns)) / 1e3,
+        );
+    }
+}
+
 /// Realise via the **greedy-prefix → Clingo-tail hybrid** (handoff B; witness-only).
 /// Greedy commits the first `n − tail_size` turns of the fail-first order under the
 /// restart engine's Gumbel-perturbed hardest-first value ordering; the remaining
@@ -1093,7 +1146,10 @@ pub fn realise_hybrid(
     let t = cfg.tail_size.min(n);
     let prefix_len = n - t;
     let tail: Vec<usize> = order[prefix_len..].to_vec();
-    let trace = std::env::var("REALISE_TRACE").is_ok();
+    // Stats line only; NOT REALISE_TRACE (that also fires the greedy per-step trace,
+    // which at m=14 is millions of lines). REALISE_TRACE implies stats too.
+    let trace = std::env::var("REALISE_HYBRID_STATS").is_ok()
+        || std::env::var("REALISE_TRACE").is_ok();
     let t0 = std::time::Instant::now();
 
     // Merge a tail solution into a (partial) prefix fill and assemble.
@@ -1105,19 +1161,29 @@ pub fn realise_hybrid(
         assemble(topo, prem, words, blanks)
     };
 
+    let mut st = HybridStats::default();
+
     // Degenerate empty prefix: nothing to randomise, so a single complete Clingo
     // solve over the whole topology decides it (SAT → witness, UNSAT → a real
     // support `Exhausted`). Re-seeding would only repeat the identical solve.
     if prefix_len == 0 {
-        let effort = Effort { wall_ns: t0.elapsed().as_nanos(), ..Default::default() };
         let blank = vec![String::new(); n];
-        return match solve_tail(topo, prem, pools, &tail, &blank, &bag_caps(), BLANKS, cfg.pool_cap) {
-            Some((tw, tb)) => Realization {
-                outcome: Outcome::Realized(finish(blank, vec![Vec::new(); n], tw, tb)),
-                effort,
-            },
-            None => Realization { outcome: Outcome::Exhausted, effort },
+        let tc = std::time::Instant::now();
+        let tail_r = solve_tail(topo, prem, pools, &tail, &blank, &bag_caps(), BLANKS, cfg.pool_cap);
+        st.outer = 1;
+        st.record_tail(tc.elapsed().as_nanos(), tail_r.is_some());
+        let total = t0.elapsed().as_nanos();
+        let effort = Effort { wall_ns: total, ..Default::default() };
+        let (outcome, label) = match tail_r {
+            Some((tw, tb)) => {
+                (Outcome::Realized(finish(blank, vec![Vec::new(); n], tw, tb)), "Realized")
+            }
+            None => (Outcome::Exhausted, "Exhausted"),
         };
+        if trace {
+            st.report(n, t, label, total);
+        }
+        return Realization { outcome, effort };
     }
 
     // Effort snapshot; takes the accumulators as args so it captures only `t0`.
@@ -1138,11 +1204,15 @@ pub fn realise_hybrid(
     loop {
         let remaining = max_steps.saturating_sub(total_steps);
         if remaining == 0 {
+            if trace {
+                st.report(n, t, "BudgetHit", t0.elapsed().as_nanos());
+            }
             return Realization {
                 outcome: Outcome::BudgetHit,
                 effort: effort(total_steps, total_backtracks, deepest_dead_end, restarts),
             };
         }
+        st.outer += 1;
         let this_cap = cfg.restart.cap.min(remaining).max(1);
         let (pfx, eff) = realise_greedy_prefix(
             topo, prem, pools, this_cap, &order, prefix_len, Some(&mut rng), cfg.restart.temp,
@@ -1155,33 +1225,36 @@ pub fn realise_hybrid(
             // The prefix search completed with no feasible commitment: no completion
             // can exist, so the support is infeasible — a true negative.
             PrefixOutcome::Exhausted => {
+                if trace {
+                    st.report(n, t, "Exhausted", t0.elapsed().as_nanos());
+                }
                 return Realization {
                     outcome: Outcome::Exhausted,
                     effort: effort(total_steps, total_backtracks, deepest_dead_end, restarts),
                 };
             }
-            // The prefix DFS hit its per-attempt cap; re-seed and try again.
+            // The prefix DFS hit its per-attempt cap without committing — Clingo never
+            // ran (the "greedy prefix thrashes" mode); re-seed and try again.
             PrefixOutcome::BudgetHit => {
                 restarts += 1;
-                if trace {
-                    eprintln!("hybrid restart {restarts}: prefix budget-hit ({} steps)", eff.steps);
-                }
+                st.prefix_budgethit += 1;
             }
             PrefixOutcome::Done { words, blanks, remcap, budget } => {
-                match solve_tail(topo, prem, pools, &tail, &words, &remcap, budget, cfg.pool_cap) {
+                let tc = std::time::Instant::now();
+                let tail_r = solve_tail(topo, prem, pools, &tail, &words, &remcap, budget, cfg.pool_cap);
+                st.record_tail(tc.elapsed().as_nanos(), tail_r.is_some());
+                match tail_r {
                     Some((tw, tb)) => {
+                        if trace {
+                            st.report(n, t, "Realized", t0.elapsed().as_nanos());
+                        }
                         return Realization {
                             outcome: Outcome::Realized(finish(words, blanks, tw, tb)),
                             effort: effort(total_steps, total_backtracks, deepest_dead_end, restarts),
                         };
                     }
                     // Per-prefix UNSAT (not a support negative — B semantics): re-seed.
-                    None => {
-                        restarts += 1;
-                        if trace {
-                            eprintln!("hybrid restart {restarts}: tail UNSAT");
-                        }
-                    }
+                    None => restarts += 1,
                 }
             }
         }

@@ -1,128 +1,144 @@
-# The greedy-prefix → clingo-tail hybrid is a negative result at m=14 — the tail is not the bottleneck
+# The greedy-prefix → clingo-tail hybrid: tail size is everything — t=5 beats restart by +6 at m=14, but clingo's UNSAT cost is the wall
 
-`0009` left the m≥12 frontier with randomized restarts at **54.2%** realization and one
-open lever: the **greedy-prefix → clingo-tail hybrid**. The premise (handoff B): greedy is
-"flawless through ~m=11" on the high-freedom bulk and only thrashes on the **tail** — the
-near-exact anagram of the *remaining* tiles. So commit the first turns greedily, hand the
-bag-depleted residual to a *complete* joint solver (clingo) exactly where greedy's
-chronological backtracking is weakest. It was the most promising untried idea. It does not
-work: it helps marginally where there is slack (m=12 +1, m=13 +2) but **regresses −4 at the
-target m=14**, lands pooled **below** restart (38/72 vs 39/72), and costs 10–30× the
-wall-clock. The premise is false at m=14, and the effort covariates say exactly why.
+`0009` left the m≥12 frontier with randomized restarts at **54.2%** and one open lever:
+the **greedy-prefix → clingo-tail hybrid** (handoff B). Greedy is "flawless through the
+high-freedom bulk"; only the **tail** — the near-exact anagram of the *remaining* tiles —
+thrashes. So commit the first turns greedily and hand the bag-depleted residual to a
+*complete* joint solver (clingo). The result is **not** the marginal/negative one the first
+cut suggested: with a small tail it loses, but the failure is a **tail-size artifact**, and
+once the tail is big enough to contain the bag-coordination zone the hybrid **wins decisively
+at the target** — m=14 jumps to **14/24 (58%)** vs restart's 8/24 (33%), +6. The catch is
+that the winning tail size is exactly where clingo's weak multiset-cover propagation becomes
+the bottleneck (per-call UNSAT 1–10ms at t=3 → 100–450ms at t=5 → seconds at t=6, intractable).
+**The hybrid works at m=14 if clingo can keep up; right now it can't** — which makes
+optimizing clingo (handoff C) the clear next priority, not a side quest.
 
 ## The lever
 
 `solve::realise_hybrid` (env `REALISE_ORDER=hybrid`). Each attempt: greedy commits the first
-`n − REALISE_TAIL` turns of the **fail-first** order under the *restart engine's*
-(`0009`) Gumbel-perturbed hardest-first **value** ordering; the remaining `REALISE_TAIL`
-turns are handed to clingo as **one joint, feasibility-only solve** (`solve_tail`) — pinned
-by the committed prefix, bag- and crossing-filtered, no `#maximize` (ADR-0003's wall). On
-tail-SAT it returns the witness; on tail-UNSAT it **re-seeds the prefix** (a fresh randomized
-order → a fresh prefix → a fresh tail) until `max_steps` is spent. It *composes* with `0009`:
-the prefix is the restart engine.
+`n − REALISE_TAIL` turns of the **fail-first** order under the `0009` restart engine's
+Gumbel-perturbed hardest-first **value** ordering; the remaining `REALISE_TAIL` turns go to
+clingo as **one joint, feasibility-only solve** (`solve_tail`) — pinned by the committed
+prefix, **bag- and crossing-filtered** (a *sound* filter: drop only words whose new-tile
+demand alone overflows the residual bag beyond the blank budget — never the low-scoring
+leftover words the tail needs, ADR-0003), no `#maximize` (ADR-0003's wall). Tail-SAT → the
+witness; tail-UNSAT → **re-seed the prefix** (fresh randomized order → fresh prefix → fresh
+tail) until `max_steps`. It composes with `0009`: the prefix *is* the restart engine.
 
-It is deliberately **witness-only** (B semantics): a tail-UNSAT certifies only that *this
-prefix* admits no completion — never the support — so it is never escalated to `Exhausted`.
-The one true negative the hybrid *can* emit is a **prefix** `Exhausted` (the greedy prefix
-search itself exhausting with no feasible commitment, which proves the support infeasible).
-It never fired — the prefix is always internally feasible; it is the *tail* that fails.
+Witness-only (B semantics): a tail-UNSAT certifies only that *this prefix* admits no
+completion, never the support, so it is never escalated to `Exhausted`. The one true negative
+it *can* emit is a **prefix** `Exhausted` (the greedy prefix search itself exhausting) — which
+never fired: the prefix is always internally feasible; it is the *tail* that fails.
 
-## Result: a net loss, driven by the target
+## The headline: tail size decides everything (m=14)
 
-24 sparse crossing supports per m, `max_steps=300000`, `REALISE_TAIL=3`, fail-first prefix,
-`temp=6`, `cap=50000`, index-aligned to the `0009` restart datasets:
+Sweeping `REALISE_TAIL` at m=14 (24 sparse crossing supports, `max_steps=300000`, fail-first
+prefix, `temp=6`, `cap=50000`, index-aligned to the `0009` restart set, baseline restart =
+8/24):
 
-| m | restart (`0009`) | hybrid | gained | regressed |
-|---|---|---|---|---|
-| 12 | 20/24 | **21/24** | +1 | −0 |
-| 13 | 11/24 | **13/24** | +2 | −0 |
-| 14 | 8/24 | **4/24** | +0 | **−4** |
-| **all** | **39/72 (54.2%)** | **38/72 (52.8%)** | +3 | −4 |
+| tail `t` | m=14 realized | clingo UNSAT / call | what's happening |
+|---|---|---|---|
+| 3 | 4/24 | ~1–10 ms (max 167 ms) | clingo trivial but **search-bound** — loses |
+| **5** | **14/24** | ~100–450 ms (max 6.7 s) | **clingo-bound but wins +6** |
+| 6 | — | seconds / call | intractable (killed at >1.5 h) |
 
-The gains at m=12/13 are real (3 new feasibility witnesses where there is bag slack), but the
-m=14 column — *the actual target* — is a clean −4 with **zero** gains: every support restart
-realizes that the hybrid does not, and nothing the other way. Pooled, the hybrid sits below
-restart. And it is slow: 5–30 min per m for 24 supports (m=13 worst at 30 min) versus
-restart's ~40–100 s — 10–30×, and the comparison is already *generous* to the hybrid, which
-gets the clingo tail-solves as compute that does not count against its `max_steps` budget.
+At **t=3** the cut is too late: the bag-coordination zone (the last ~5 turns that must jointly
+anagram the residual) is *split* — turns 9,10,11 are frozen in the greedy prefix and only
+12,13,14 reach clingo. So `sat=0` across **thousands** of prefix re-draws on the censored
+supports: clingo correctly, quickly proves each tiny tail infeasible, but the feasible region
+needs turns 9–14 coordinated *together*, which the t=3 hybrid never does (restart, which
+backtracks 9–14 jointly, finds it — hence restart > hybrid at t=3). At **t=5** clingo owns
+enough of the zone to solve the joint cover, and the witnesses appear: 14 supports realize,
+several only after hundreds–thousands of clingo calls (e.g. one at 2871 calls / 618 s, one at
+1129 calls / 145 s).
 
-## Diagnosis: at m=14 the hardness is in the prefix, not the tail
+The smaller-m, t=3 picture (where there is bag slack, so even the split cut helps a little):
 
-The effort covariates on the m=14 censored supports settle the mechanism. They split into two
-regimes, both fatal:
+| m | restart | hybrid t=3 | Δ |
+|---|---|---|---|
+| 12 | 20/24 | 21/24 | +1 |
+| 13 | 11/24 | 13/24 | +2 |
+| 14 | 8/24 | 4/24 | −4 |
 
-- **Prefix-thrash (restarts ≈ 6, ~300k backtracks).** `300000 / 50000 = 6` per-restart caps:
-  the greedy *prefix* DFS burns the **entire** step budget backtracking inside the first 11
-  turns and completes a prefix only ~6 times — clingo barely runs. The 11-turn "prefix" is
-  *itself* the hard near-anagram problem.
-- **Tail-UNSAT churn (restarts in the hundreds–thousands).** Here the prefix commits fast but
-  *every* tail is UNSAT, so the loop re-draws the whole prefix endlessly (m=13 median 325,
-  max 22807 re-seeds). A wholesale prefix re-draw almost never reconstructs the *one* early
-  prefix whose tail closes.
+The −4 at t=3 is the artifact above; the t=5 sweep is what matters at the target.
 
-Three facts compose into the result:
+## Where the time goes (inner-loop instrumentation, `REALISE_HYBRID_STATS=1`)
 
-1. **The "easy prefix, hard tail" decomposition does not exist at m=14.** A full game places
-   `14·7 = 98` new tiles into a 98-tile bag (±2 blanks): the bag is near-exact from turn ~9
-   on, so difficulty is *front-loaded*, not isolated in a 3-turn tail.
-2. **Fail-first correctly commits the long/hard words early** — and this is *bag-optimal*, not
-   just geometric: a long word consumes many tiles and must be laid while the bag is full. So
-   the fail-first **tail** is the *least*-constrained, short, low-overlap turns — exactly the
-   turns that are **not** the bottleneck. Clingo's completeness is spent where it is not
-   needed.
-3. **The hybrid resets globally where restart repairs locally.** On a dead tail, restart's
-   full DFS backtracks the *last few* turns under a good early prefix; the hybrid throws away
-   all `n−3` prefix turns and re-draws from scratch. For m=14's zero-slack residual, precise
-   *local* control of turns ~9–13 is the whole game, and the wholesale re-draw destroys it.
+Per-support the outer loop breaks into two failure regimes (the stats line reports
+`outer`, `prefix_thrash`, `clingo` calls, `sat/unsat`, and the clingo-vs-greedy time split):
 
-## The counter-probe confirms it: no prefix order rescues the hybrid
+- **Prefix-thrash** — greedy cannot even *commit* the prefix within the 50k per-restart cap:
+  exactly 6 cap-hits (`6·50k = 300k`), **clingo never runs** (`clingo=0`). The `n−t`-turn
+  prefix is itself hard at m=14 (the bag is near-exact from turn ~9).
+- **Tail-UNSAT churn** — the prefix commits fast, clingo rejects the tail, re-draw, repeat
+  hundreds–thousands of times, never a SAT. At t=3 each UNSAT is ~ms so this is cheap-but-
+  fruitless; **at t=5 each UNSAT is 100–450 ms**, so one churning support spends **1725 s** in
+  clingo (5461 calls). This is the cost wall, and it is *clingo*, not greedy.
 
-If fail-first leaves clingo the easy turns, give clingo the hard turns instead — an
-**easy-first** prefix (`REALISE_HYBRID_PREFIX=easyfirst`, `solve::easy_first_order`) that
-commits the high-freedom turns first and defers the long/hub turns *into* the clingo tail.
-It is **worse**: m=12 **20/24** (= restart, below fail-first hybrid's 21), because it
-**strands the long words at a depleted bag** — a length-12 word needs a near-full bag, and
-easy-first hands it the dregs. So the two axes pull the same way: fail-first is right for the
-*variable* ordering (`0007`) **and** the bag balance (ADR-0003), and there is no cut order
-that simultaneously (a) keeps the bag balanced and (b) gives clingo the genuinely hard turns.
-Either clingo gets the easy turns (fail-first) or it gets turns it cannot bag-satisfy
-(easy-first).
+So the decisive, measured fact: **clingo returns UNSAT correctly and the cost scales with
+tail size** — the near-exact multiset cover barely propagates through the per-letter
+`#sum ≤ bag+blanks` constraint until most words are chosen, so a 5–6-turn tail is where clingo
+starts to hurt. This is precisely handoff C's hypothesis (weak propagation on the tile cover).
 
-## What this means — restarts remain the frontier
+## The counter-probe: easy-first is worse (no prefix order rescues the *small* tail)
 
-The hybrid was the strongest remaining idea, and it is a dead end at the target for a
-structural reason worth keeping: **the m=14 tail is not a separable bottleneck.** The bag
-tightens too early for any "commit the bulk, solve the tail" split to isolate the hard part,
-and clingo's joint multiset-cover propagation — the thing that *should* beat greedy on a
-near-exact anagram — never gets to act on the turns that bind, because committing them
-greedily *is* the hard problem and deferring them breaks the bag.
+To give clingo the geometrically-hard turns at t=3, an **easy-first** prefix
+(`REALISE_HYBRID_PREFIX=easyfirst`, `solve::easy_first_order`) defers the long/hub turns into
+the tail. It is **worse** (m=12 20/24, = restart, below fail-first hybrid's 21): it **strands
+the long words at a depleted bag** — a length-12 word needs a near-full bag, and easy-first
+hands it the dregs. So fail-first is right on *both* axes — variable ordering (`0007`) **and**
+bag balance (ADR-0003) — and the way to give clingo more of the problem is a **bigger tail**,
+not a different prefix order. (The bigger tail keeps fail-first's bag-optimal long-words-first
+prefix and simply hands clingo the last `t` bag-tight turns.)
 
-Two corollaries:
+## What this means — clingo first, then the residual-feasibility features
 
-- **Randomized restarts (`0009`, 54.2%) stand as the realiser frontier.** The cheap
-  composable levers are now exhausted on both the variable axis (`0007`/`0008`) and this
-  prefix/tail-split axis.
-- **The infeasibility certificate is still out of reach.** The hybrid emitted **0**
-  `Exhausted` at every m (the prefix is always internally feasible; only per-prefix tails
-  fail, and those do not certify the support). The remaining route to a real m≥12 `Exhausted`
-  is the genuinely hard one the `0009`/handoff flagged: a *complete* tail solver under an
-  *exhausted* prefix space, or a stronger clingo encoding (handoff C) — neither cheap.
+The hybrid is **not** a dead end: at m=14 with `t=5` it is the **best realization result in
+the project** (58% vs restart's 33%). It is bottlenecked on exactly one thing — clingo's
+per-call UNSAT latency on the joint near-exact tile cover, which is what makes `t≥5`
+expensive and `t=6` intractable. Two converging, complementary levers:
 
-`hybrid` is kept as a reproducible probe (`REALISE_ORDER=hybrid`, default fail-first prefix);
-the default realiser is unchanged (fail-first, score-invariant at m≤8, predictor safe).
+1. **Optimize clingo (handoff C) — the priority.** Make UNSAT on the 5–6-turn tail fast and
+   `t=5/6` become affordable, which is where the hybrid wins big; it may also finally yield a
+   real m≥12 **infeasibility certificate** (a fast complete tail solver is the missing piece).
+   Levers cheapest-first: clasp configuration/portfolio (`--configuration`,
+   `--heuristic=Domain`, aggressive restarts); a **stronger, propagating tile-cover encoding**
+   (redundant constraints / symmetry breaking on the multiset cover); a custom **theory
+   propagator** on the `#sum` cover (the real ceiling). The t=3↔t=5 latency curve (≈30–100×
+   per added tail turn) is the benchmark to beat.
+2. **Residual-feasibility features (the predictor).** Every clingo tail call is a *free
+   labeled example* `(residual-bag, plays-to-fill) → SAT/UNSAT` — thousands per support. Two
+   payoffs: (a) learn *which* bag-residual features drive tail-(in)feasibility — a learned
+   version of ADR-0005's hand-designed "bag-balance margin" inner feature, feeding the mission;
+   (b) **steer the greedy value ordering toward completable residuals** (and prune doomed
+   prefixes before the now-expensive clingo call — worthwhile once UNSAT costs 100 ms, not
+   1 ms). The steering use is the high-value one; the prune is a speed bonus.
+
+Sequencing: **clingo first.** A faster clingo enlarges the affordable tail (more realized
+supports = more positive labels) *and* makes the feature-prune worth its weight, so it
+strictly improves the standing for the feature work; the reverse is not true. The risk is real
+(encoding/propagator work is the hard kind), but the t=5 result quantifies the prize: the
+hybrid already clears restart by +6 at the target and is held back by clingo alone.
+
+`hybrid` is kept as a reproducible probe (`REALISE_ORDER=hybrid`, default fail-first prefix,
+`REALISE_TAIL` the key knob); the default realiser is unchanged (fail-first, score-invariant
+at m≤8, predictor safe).
 
 ## Reproduce
 
 ```
-for m in 12 13 14; do s=$((m*7+3));
-  REALISE_ORDER=hybrid REALISE_HYBRID_PREFIX=failfirst REALISE_SEED=1 REALISE_TAIL=3 \
-    REALISE_RESTART_T=6 REALISE_RESTART_CAP=50000 \
-    supports 15 7 $m --crossing --sparse --samples 24 --seed $s \
+# tail-size sweep at the target (t=5 is the winner; t=6 is intractable pre-C):
+for t in 3 5; do
+  REALISE_ORDER=hybrid REALISE_HYBRID_PREFIX=failfirst REALISE_HYBRID_STATS=1 \
+    REALISE_SEED=1 REALISE_TAIL=$t REALISE_RESTART_T=6 REALISE_RESTART_CAP=50000 \
+    supports 15 7 14 --crossing --sparse --samples 24 --seed 101 \
     --max-attempts 500000 --max-steps 300000 \
-    --dataset build/realizability/rate_hybridT3_m${m}.json
+    --dataset build/realizability/rate_hybridT${t}_m14.json
 done
 ```
 
-Easy-first counter-probe: same with `REALISE_HYBRID_PREFIX=easyfirst` into
-`rate_hybridE3_m*.json`. Table + the m=14 prefix-thrash diagnosis:
-`wolframscript -file docs/research/ordering.wl` (section 4). Data gitignored.
+`REALISE_HYBRID_STATS=1` prints the per-support inner-loop breakdown (outer iterations,
+prefix-thrash count, clingo calls, SAT/UNSAT, and the clingo-vs-greedy time split) **without**
+the millions-of-lines greedy per-step trace that `REALISE_TRACE` would emit. m=12/13 t=3 and
+the easy-first counter-probe: vary `m`, `REALISE_TAIL`, `REALISE_HYBRID_PREFIX`. Table +
+diagnosis: `wolframscript -file docs/research/ordering.wl` (section 4). Data gitignored.
