@@ -99,11 +99,48 @@ The within-support analysis is blind to *cross-support* (absolute) differences �
 all-UNSAT supports have systematically worse bags is a separate, deployable-model question for
 step 3 (an absolute P(SAT | bag, tail-shape) model, not a within-support-relative one).
 
+## Step 3 — the multivariate fit (`realizability_predict.wl`)
+
+A logistic feasibility model `P(SAT | features)`, evaluated honestly by **held-out-support
+per-support AUC** (split by support, fit on the rest, score each unseen support by the rank of
+its SAT prefix in its own UNSAT cloud), 20 random splits:
+
+| feature set | held-out AUC (mean ± sd) |
+|---|---:|
+| entropy (1 feature) | 0.67 ± 0.06 |
+| raw 26-bag | 0.76 ± 0.06 |
+| derived-6 (bag features) | 0.79 ± 0.04 |
+| derived-6 + tail-shape | 0.80 ± 0.05 |
+| **raw 26-bag + tail-shape** | **0.84 ± 0.05** |
+
+Conclusions (gaps ≈ 3 sd, real):
+
+1. **Combining beats any single feature decisively** — 0.84 vs 0.67. The modest univariate
+   signals compose into a usable prior; on an unseen support the best model ranks the feasible
+   prefix above ~84% of the infeasible ones.
+2. **Bag-dominant, not bag-only.** The raw 26-vector *alone* carries real signal (0.76, well
+   above entropy's 0.67 — an earlier single-split run that read 0.66 was an unlucky-split
+   artifact, corrected by cross-validation). But tail-shape still adds ~8 AUC points
+   (0.76 → 0.84), so the deployable model should keep both.
+3. **Feature engineering still slightly beats the raw bag** (0.79 vs 0.76) — the
+   positive-starvation tax on a 26-dim model is real but smaller than the single split implied.
+   A NN remains premature (90 positives total); a positive-rich re-harvest is the prerequisite.
+
+Interpretable standardized logistic coefficients are dominated by the gate's two signals —
+`entropy` **+1.08** (p=0.02, balance helps) and `power` J/Q/X/Z **−0.83** (p<0.001, stranded
+power tiles hurt); `vowels`/`total`/`exhausted`/`blanks` are weak. (Mild rank-deficiency in the
+coefficient fit — one near-collinear feature — so the table is approximate; the two dominant
+terms are robust.) `vowel_frac` was dropped (collinear with `vowels`).
+
 ## Carried forward
 
-- Step 3 (interpretable SAT classifier → ordering prior): fit logistic P(SAT) on the raw
-  26-bag + derived + tail-shape features, evaluated by **held-out-support per-support AUC**
-  (the deployable question), comparing bag-only vs bag+tail-shape. Data: `taillog_wide.jsonl`.
-- Step 4: A/B the learned prior's m=14 realization rate vs the `hardest-first` restart engine.
+- **Step 4 — the real test:** wire the model into the realiser as a value-ordering prior (or a
+  prefix-acceptance gate) and A/B the m=14 realization rate vs `hardest-first`. Caveat: the model
+  is trained on prefixes the *restart engine* produced under `hardest-first`; steering greedy
+  with it shifts the prefix distribution, so the deployed AUC may differ (covariate shift) — the
+  rate lift, not the offline AUC, is the proof.
+- **Positive-rich re-harvest** (prerequisite for a NN / raw-bag model): a `realise_hybrid`
+  harvest mode that does *not* stop at the first tail-SAT but collects K feasible prefixes per
+  support, turning ~90 positives into ~90·K and unblocking high-dim models.
 - The pooled-correlation false-null is a reusable lesson: under extreme class imbalance from
   first-SAT-returns, use a per-support rank/AUC or matched-z estimator, never pooled Pearson.
