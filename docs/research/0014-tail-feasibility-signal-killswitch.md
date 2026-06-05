@@ -71,21 +71,39 @@ complete. Crucially this is **orthogonal to `hardest-first`**, which orders turn
 leave a balanced, power-tile-light residual" is a genuinely new value-ordering prior, not a
 re-derivation of the existing heuristic.
 
-## Status and the honest limit
+## Confirmed on the wide harvest — directions hold, effect sizes regress
 
-Kill-switch **passed**: a within-support tail-feasibility signal exists in cheap bag-state
-features. But **n = 8** usable supports is thin — 8/8 is suggestive, not conclusive. Before
-fitting the step-3 logistic prior and A/B-ing it against `hardest-first`, the four directions
-(entropy ↑, vowels ↓, vowel-fraction ↓, power ↓) must be **confirmed on a wider support
-harvest** (breadth over depth: the per-support data is already abundant; what's scarce is
-supports). The analysis is `docs/research/realizability_signal.wl`; re-run it on the wider
-harvest before any model is fit.
+The n=8 result was confirmed on a **150-support harvest** (t=5, seed 101, 7.5 h, 251 822 rows /
+146 supports; 90 realized, 60 budget-hit → **44 usable mixed supports** with ≥2 UNSAT prefixes).
+The three core directions survive; the magnitudes shrink (the n=8 sample was optimistically
+extreme — textbook regression to the mean):
+
+| feature | n=8 AUC | **n=44 AUC** | sign-consistency | binomial p (null ½) |
+|---|---:|---:|---:|---:|
+| entropy (balance) ↑ | 0.83 | **0.68** | 34/44 | ~3e-4 |
+| power J/Q/X/Z ↓ | 0.16 | **0.31** | 35/43 | ~6e-5 |
+| vowels ↓ | 0.12 | **0.30** | 33/44 | ~1e-3 |
+| vowel fraction ↓ | 0.12 | **0.31** | 33/44 | ~1e-3 |
+| total / blanks / exhausted | — | ≈0.5 | inconsistent | noise |
+
+The signal is **real but modest**: the best single feature (entropy) separates the feasible
+prefix from a random failing one only ~68% of the time. No univariate feature is a strong prior
+alone — which is exactly the regime where a multivariate fit (combine entropy + power + vowels,
+and test the raw-26-vector "bag-only" hypothesis) is worth running. Step 3 is greenlit with
+realistic expectations: this is a weak prior, and whether it beats `hardest-first` is a live
+empirical question for step 4, not a foregone conclusion.
+
+Note the support population: of 146, **33 are all-SAT** (easy — realized on the first prefix, no
+within-support contrast) and **56 all-UNSAT** (the budget-hit hard supports we never cracked).
+The within-support analysis is blind to *cross-support* (absolute) differences — whether the
+all-UNSAT supports have systematically worse bags is a separate, deployable-model question for
+step 3 (an absolute P(SAT | bag, tail-shape) model, not a within-support-relative one).
 
 ## Carried forward
 
-- **Wide harvest pending:** ~150 supports (sweep seeds; t=5 for cost) appended to one
-  `REALISE_TAILLOG` JSONL, then re-run the gate on ~90+ mixed supports to confirm direction.
+- Step 3 (interpretable SAT classifier → ordering prior): fit logistic P(SAT) on the raw
+  26-bag + derived + tail-shape features, evaluated by **held-out-support per-support AUC**
+  (the deployable question), comparing bag-only vs bag+tail-shape. Data: `taillog_wide.jsonl`.
+- Step 4: A/B the learned prior's m=14 realization rate vs the `hardest-first` restart engine.
 - The pooled-correlation false-null is a reusable lesson: under extreme class imbalance from
   first-SAT-returns, use a per-support rank/AUC or matched-z estimator, never pooled Pearson.
-- Step 3 (interpretable SAT classifier → ordering prior) and step 4 (A/B vs `hardest-first`)
-  remain, gated on the wide-harvest confirmation.
