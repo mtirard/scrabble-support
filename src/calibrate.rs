@@ -26,7 +26,7 @@
 
 use crate::fill::turn_score;
 use crate::premium::Premiums;
-use crate::solve::{realise, realise_greedy, solve, Outcome};
+use crate::solve::{realise, realise_greedy, solve, Fill, Outcome};
 use crate::topology::Topology;
 
 /// Greedy's verdict for one support, stripped of the [`crate::solve::Fill`].
@@ -156,6 +156,24 @@ pub fn best_achievable(
     let pools = capped_pools(topo, prem, full_pools, cap, greedy_words);
     let clingo = solve(topo, prem, &pools).map_or(0, |f| f.score);
     greedy_score.max(clingo)
+}
+
+/// As [`best_achievable`] but returns the winning *fill* (greedy's feasibility
+/// witness vs the capped-clingo `#maximize` refinement) rather than just its score
+/// — so a concrete optimised board can be rendered. Clamps to greedy from below for
+/// the same blank-rescore reason, so the returned fill is always a valid realisation.
+pub fn best_achievable_fill(
+    topo: &Topology,
+    prem: &Premiums,
+    full_pools: &[Vec<String>],
+    greedy: &Fill,
+    cap: usize,
+) -> Fill {
+    let pools = capped_pools(topo, prem, full_pools, cap, &greedy.words);
+    match solve(topo, prem, &pools) {
+        Some(f) if f.score > greedy.score => f,
+        _ => greedy.clone(),
+    }
 }
 
 /// The blank-free score of a fill (`words` in turn order) — the value clingo's

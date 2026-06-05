@@ -25,7 +25,7 @@ fn main() {
     // Flags that take a following value.
     const VALUE_FLAGS: &[&str] = &[
         "--max-depth", "--samples", "--seed", "--max-attempts", "--dict", "--dataset",
-        "--max-steps", "--cap", "--batch",
+        "--max-steps", "--cap", "--batch", "--only", "--report-json",
     ];
     let mut positional: Vec<&String> = Vec::new();
     let mut skip_next = false;
@@ -97,9 +97,17 @@ fn main() {
         let clingo_realise = args.iter().any(|a| a == "--clingo-realise");
         let batch = flag_val(&args, "--batch").and_then(|s| s.parse().ok()).unwrap_or(3);
         let best_score = args.iter().any(|a| a == "--best-score");
+        // Realise/optimise only the support at this sample index (the rest are still
+        // sampled — cheap — to keep index `i` identical to a full run, but skipped in
+        // the expensive realise+#maximize step). For drilling into one support.
+        let only = flag_val(&args, "--only").and_then(|s| s.parse::<usize>().ok());
+        // Emit a full markdown-able JSON report (board + per-play table) for the
+        // `--only` support: its optimised fill, rendered downstream.
+        let report_json = flag_val(&args, "--report-json").cloned();
         run_sampler(
             &p, n_samples, seed, max_attempts, bias, family, emit, realise, &dict, dataset,
-            max_steps, calibrate, cap, resolve_budget_hit, clingo_realise, batch, best_score,
+            max_steps, calibrate, cap, resolve_budget_hit, clingo_realise, batch, best_score, only,
+            report_json,
         );
         return;
     }
@@ -148,6 +156,137 @@ fn main() {
     }
 }
 
+/// Emit a JSON report for one support's *optimised* realisation: the final board
+/// grid (n×n chars; '.' empty, uppercase tile, lowercase blank) plus a per-play
+/// row (word, direction, origin, new tiles, blanks, overlaps, premium hits, and the
+/// play's true score). Realises with the env-selected realiser, then refines the
+/// fill with the capped `#maximize` ([`best_achievable_fill`]). Rendered to markdown
+/// downstream. No-op (with a stderr note) if the support does not realise.
+#[allow(clippy::too_many_arguments)]
+fn report_one(
+    p: &Params,
+    prem: &Premiums,
+    supports: &[scrabble_support::sample::Played],
+    idx: usize,
+    dict: &str,
+    max_steps: usize,
+    cap: usize,
+    out: &str,
+) {
+    use scrabble_support::calibrate::best_achievable_fill;
+    use scrabble_support::fill::{turn_cells, turn_score};
+    use scrabble_support::solve::{realise_greedy, Outcome};
+    use scrabble_support::words::WordList;
+
+    if idx >= supports.len() {
+        eprintln!("--report-json: --only {idx} out of range ({} supports)", supports.len());
+        return;
+    }
+    let lengths: Vec<usize> = (p.k..=p.n).collect();
+    let words = match WordList::load(dict, &lengths) {
+        Ok(w) => w,
+        Err(e) => {
+            eprintln!("could not load dictionary {dict}: {e}");
+            return;
+        }
+    };
+    let topo = Topology::from_played(p, &supports[idx]);
+    let f = features(prem, &topo);
+    let ub = upper_bound(prem, &topo);
+    let pools: Vec<Vec<String>> =
+        topo.turns.iter().map(|t| words.of_len(t.word.length).to_vec()).collect();
+    let greedy = match realise_greedy(&topo, prem, &pools, max_steps).outcome {
+        Outcome::Realized(fill) => fill,
+        Outcome::Exhausted => {
+            eprintln!("support {idx} is unrealizable (Exhausted) — no report");
+            return;
+        }
+        Outcome::BudgetHit => {
+            eprintln!("support {idx} hit the step budget without realising — no report");
+            return;
+        }
+    };
+    let feas = greedy.score;
+    let best = best_achievable_fill(&topo, prem, &pools, &greedy, cap);
+
+    // Final board grid from the optimised fill.
+    let n = topo.n;
+    let mut grid = vec![vec!['.'; n]; n];
+    for (ti, turn) in topo.turns.iter().enumerate() {
+        let wb = best.words[ti].as_bytes();
+        for (i, &(r, c)) in turn_cells(turn).iter().enumerate() {
+            let ch = wb[i] as char;
+            grid[r][c] = if best.blanks[ti].contains(&i) { ch.to_ascii_lowercase() } else { ch };
+        }
+    }
+    let board: Vec<String> =
+        grid.iter().map(|row| format!("\"{}\"", row.iter().collect::<String>())).collect();
+
+    // Per-play rows (in play/turn order).
+    let mut turns = Vec::with_capacity(topo.turns.len());
+    for (ti, turn) in topo.turns.iter().enumerate() {
+        let w = &turn.word;
+        let word = &best.words[ti];
+        let bl = &best.blanks[ti];
+        let (mut tw, mut dw, mut tl, mut dl) = (0u32, 0u32, 0u32, 0u32);
+        for (i, &(r, c)) in turn_cells(turn).iter().enumerate() {
+            if w.overlaps.iter().any(|o| o.index - 1 == i) {
+                continue; // reused tile: no premium credited to this play
+            }
+            if prem.tw.get(r, c) {
+                tw += 1;
+            } else if prem.dw.get(r, c) {
+                dw += 1;
+            }
+            if prem.tl.get(r, c) {
+                tl += 1;
+            } else if prem.dl.get(r, c) {
+                dl += 1;
+            }
+        }
+        let blanks: Vec<String> = bl.iter().map(|b| b.to_string()).collect();
+        let overlaps: Vec<String> =
+            w.overlaps.iter().map(|o| format!("[{},{}]", o.index, o.cross_turn)).collect();
+        turns.push(format!(
+            "{{\"id\":{},\"word\":\"{}\",\"dir\":\"{}\",\"row\":{},\"col\":{},\"len\":{},\
+             \"new_tiles\":{},\"score\":{},\"blanks\":[{}],\"overlaps\":[{}],\
+             \"tw\":{},\"dw\":{},\"tl\":{},\"dl\":{}}}",
+            turn.id,
+            word,
+            w.direction,
+            w.row,
+            w.col,
+            w.length,
+            w.length - w.overlaps.len(),
+            turn_score(prem, turn, word, bl),
+            blanks.join(","),
+            overlaps.join(","),
+            tw,
+            dw,
+            tl,
+            dl
+        ));
+    }
+
+    let json = format!(
+        "{{\"seed_index\":{idx},\"n\":{n},\"m\":{},\"feasibility_score\":{feas},\
+         \"optimized_score\":{},\"upper_bound\":{ub},\"cyclomatic\":{},\"cap\":{cap},\
+         \"board\":[{}],\"turns\":[{}]}}",
+        p.m,
+        best.score,
+        f.cyclomatic,
+        board.join(","),
+        turns.join(",")
+    );
+    match std::fs::write(out, json) {
+        Ok(()) => println!(
+            "wrote report to {out}  (feasibility {feas} -> optimized {}, upper_bound {ub})",
+            best.score
+        ),
+        Err(e) => eprintln!("could not write {out}: {e}"),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_sampler(
     p: &Params,
@@ -167,6 +306,8 @@ fn run_sampler(
     clingo_realise: bool,
     batch: usize,
     best_score: bool,
+    only: Option<usize>,
+    report_json: Option<String>,
 ) {
     let prem = Premiums::for_board(p.n);
     let bias_name = match bias {
@@ -299,6 +440,7 @@ fn run_sampler(
             .supports
             .iter()
             .enumerate()
+            .filter(|(i, _)| only.is_none_or(|o| *i == o))
             .map(|(i, pl)| record_for(seed, i, p, &prem, pl, &words, max_steps, cap, best_score))
             .collect();
         let count = |label: &str| records.iter().filter(|r| r.label == label).count();
@@ -314,6 +456,10 @@ fn run_sampler(
             ),
             Err(e) => eprintln!("could not write {path}: {e}"),
         }
+    }
+
+    if let (Some(rp), Some(idx)) = (report_json.as_ref(), only) {
+        report_one(p, &prem, &report.supports, idx, dict, max_steps, cap, rp);
     }
 
     if calibrate {
