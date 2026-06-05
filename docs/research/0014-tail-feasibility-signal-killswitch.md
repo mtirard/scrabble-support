@@ -132,13 +132,45 @@ power tiles hurt); `vowels`/`total`/`exhausted`/`blanks` are weak. (Mild rank-de
 coefficient fit — one near-collinear feature — so the table is approximate; the two dominant
 terms are robust.) `vowel_frac` was dropped (collinear with `vowels`).
 
+## Step 4 — deploying the prior does NOT beat hardest-first (the honest result)
+
+`hardness` (Σ new-tile point values) already spends high-value tiles early, so it *subsumes*
+the model's `power` term; the only thing it is blind to is the model's dominant signal, bag
+**balance**. So the prior was deployed as exactly that gap: `REALISE_BALANCE_W` adds, to the
+restart value ordering, a bonus of `w · entropy(projected residual bag)` — prefer prefix words
+that leave a more balanced residual (`w=0` recovers hardest-first bit-for-bit). A/B over 48
+supports (same set under `--seed 101`, paired), weights {0, 5, 10}:
+
+| metric | w=0 | w=5 | w=10 (n=36) |
+|---|---|---|---|
+| realization rate | 29/48 (60.4%) | 32/48 (66.7%) | 23/36 (63.9%) |
+| McNemar vs w=0 (flips) | — | b=2, c=5, **p=0.45** | b=2, c=3, p=1.0 |
+| median restarts-to-SAT (common supports) | 6 | **9** | 11.5 |
+
+Both readings are negative. (1) The +3/48 rate gain is **not significant** (McNemar p=0.45: 5
+supports flipped budget-hit→realized but 2 flipped back). (2) Worse, on the supports both arms
+solve, the prior takes **more** restarts to the first SAT (median 6→9, 5→11.5), i.e. it *slows*
+the search it doesn't crack. An 8-support smoke (4/8→6/8, "30% faster") had suggested a win — it
+was small-sample luck; the conversions were budget-hit supports, not faster solving.
+
+**A 0.84 offline AUC did not translate to a deployment win** — the covariate-shift caveat
+materialized, via two mechanisms: (a) the model scored the *final* residual, but greedy commits
+*per turn*, so greedily maximizing each turn's projected entropy is a **myopic proxy** that can
+spend tiles wrong for what the tail needs; (b) `hardest-first` is already good, and a balance
+bias at these weights **perturbs its ordering** and slows the easy supports while only marginally
+helping the hard ones. Conclusion: **`hardest-first` already captures the deployable signal**;
+the within-support feasibility signal is real offline but does not beat the hand heuristic when
+deployed naively as a per-turn value-ordering prior. (`REALISE_BALANCE_W` kept as a tested,
+default-off knob; `docs/research/ab_balance.wl` is the paired analysis.)
+
+This is the ADR-0005 characterise-and-predict program's honest endpoint for this lever: the prize
+was always the **findings** (which bag-state features predict tail feasibility, quantified), and
+those stand regardless. A non-myopic deployment (score the *committed-so-far* trajectory toward a
+balanced final residual, or a fine low-weight sweep w∈{1,2,3}) *might* net positive, but the
+burden of proof is unmet and the per-turn-proxy gap looks structural, not a tuning miss.
+
 ## Carried forward
 
-- **Step 4 — the real test:** wire the model into the realiser as a value-ordering prior (or a
-  prefix-acceptance gate) and A/B the m=14 realization rate vs `hardest-first`. Caveat: the model
-  is trained on prefixes the *restart engine* produced under `hardest-first`; steering greedy
-  with it shifts the prefix distribution, so the deployed AUC may differ (covariate shift) — the
-  rate lift, not the offline AUC, is the proof.
 - **Positive-rich re-harvest** (prerequisite for a NN / raw-bag model): a `realise_hybrid`
   harvest mode that does *not* stop at the first tail-SAT but collects K feasible prefixes per
   support, turning ~90 positives into ~90·K and unblocking high-dim models.
