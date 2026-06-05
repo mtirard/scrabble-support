@@ -25,7 +25,7 @@ fn main() {
     // Flags that take a following value.
     const VALUE_FLAGS: &[&str] = &[
         "--max-depth", "--samples", "--seed", "--max-attempts", "--dict", "--dataset",
-        "--max-steps", "--cap", "--batch", "--only", "--report-json",
+        "--max-steps", "--cap", "--batch", "--only", "--report-json", "--witness-in",
     ];
     let mut positional: Vec<&String> = Vec::new();
     let mut skip_next = false;
@@ -104,10 +104,13 @@ fn main() {
         // Emit a full markdown-able JSON report (board + per-play table) for the
         // `--only` support: its optimised fill, rendered downstream.
         let report_json = flag_val(&args, "--report-json").cloned();
+        // Load a saved witness fill (`<report>.witness`) to seed the optimiser and
+        // SKIP the realise churn — we already proved this support realizable once.
+        let witness_in = flag_val(&args, "--witness-in").cloned();
         run_sampler(
             &p, n_samples, seed, max_attempts, bias, family, emit, realise, &dict, dataset,
             max_steps, calibrate, cap, resolve_budget_hit, clingo_realise, batch, best_score, only,
-            report_json,
+            report_json, witness_in,
         );
         return;
     }
@@ -156,6 +159,57 @@ fn main() {
     }
 }
 
+/// Load a saved witness fill (the `<report>.witness` sidecar: one line per turn in
+/// turn order, `<WORD> <comma-separated-0-based-blank-positions>`) and rebuild the
+/// [`Fill`], recomputing its true score against the topology. Returns `None` (with a
+/// stderr note) if the file is missing/malformed or the turn count disagrees — the
+/// words must align with the regenerated topology's turn order.
+fn load_witness(
+    topo: &Topology,
+    prem: &Premiums,
+    path: &str,
+) -> Option<scrabble_support::solve::Fill> {
+    use scrabble_support::fill::turn_score;
+    use scrabble_support::solve::Fill;
+
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("could not read witness {path}: {e}");
+            return None;
+        }
+    };
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    if lines.len() != topo.turns.len() {
+        eprintln!(
+            "witness {path} has {} lines but topology has {} turns",
+            lines.len(),
+            topo.turns.len()
+        );
+        return None;
+    }
+    let mut wds = Vec::with_capacity(lines.len());
+    let mut blanks = Vec::with_capacity(lines.len());
+    for line in lines {
+        let mut it = line.splitn(2, ' ');
+        wds.push(it.next().unwrap_or("").to_string());
+        let bl: Vec<usize> = match it.next() {
+            Some(s) if !s.trim().is_empty() => {
+                s.trim().split(',').filter_map(|x| x.parse().ok()).collect()
+            }
+            _ => Vec::new(),
+        };
+        blanks.push(bl);
+    }
+    let score: u32 = topo
+        .turns
+        .iter()
+        .enumerate()
+        .map(|(i, t)| turn_score(prem, t, &wds[i], &blanks[i]))
+        .sum();
+    Some(Fill { words: wds, blanks, score })
+}
+
 /// Emit a JSON report for one support's *optimised* realisation: the final board
 /// grid (n×n chars; '.' empty, uppercase tile, lowercase blank) plus a per-play
 /// row (word, direction, origin, new tiles, blanks, overlaps, premium hits, and the
@@ -172,6 +226,7 @@ fn report_one(
     max_steps: usize,
     cap: usize,
     out: &str,
+    witness_in: Option<&str>,
 ) {
     use scrabble_support::calibrate::best_achievable_fill;
     use scrabble_support::fill::{turn_cells, turn_score};
@@ -195,18 +250,42 @@ fn report_one(
     let ub = upper_bound(prem, &topo);
     let pools: Vec<Vec<String>> =
         topo.turns.iter().map(|t| words.of_len(t.word.length).to_vec()).collect();
-    let greedy = match realise_greedy(&topo, prem, &pools, max_steps).outcome {
-        Outcome::Realized(fill) => fill,
-        Outcome::Exhausted => {
-            eprintln!("support {idx} is unrealizable (Exhausted) — no report");
-            return;
-        }
-        Outcome::BudgetHit => {
-            eprintln!("support {idx} hit the step budget without realising — no report");
-            return;
-        }
+    // Witness fill: load a saved one (skips the realise churn) or realise fresh.
+    let greedy = match witness_in {
+        Some(path) => match load_witness(&topo, prem, path) {
+            Some(fill) => {
+                println!("loaded witness from {path} (score {}) — skipping realise", fill.score);
+                fill
+            }
+            None => return,
+        },
+        None => match realise_greedy(&topo, prem, &pools, max_steps).outcome {
+            Outcome::Realized(fill) => fill,
+            Outcome::Exhausted => {
+                eprintln!("support {idx} is unrealizable (Exhausted) — no report");
+                return;
+            }
+            Outcome::BudgetHit => {
+                eprintln!("support {idx} hit the step budget without realising — no report");
+                return;
+            }
+        },
     };
     let feas = greedy.score;
+    // Persist the witness next to the report so future optimisation skips realise.
+    let wpath = format!("{out}.witness");
+    let wtext: String = topo
+        .turns
+        .iter()
+        .enumerate()
+        .map(|(ti, _)| {
+            let bl: Vec<String> = greedy.blanks[ti].iter().map(|b| b.to_string()).collect();
+            format!("{} {}\n", greedy.words[ti], bl.join(","))
+        })
+        .collect();
+    if let Err(e) = std::fs::write(&wpath, &wtext) {
+        eprintln!("could not write witness {wpath}: {e}");
+    }
     let best = best_achievable_fill(&topo, prem, &pools, &greedy, cap);
 
     // Final board grid from the optimised fill.
@@ -308,6 +387,7 @@ fn run_sampler(
     best_score: bool,
     only: Option<usize>,
     report_json: Option<String>,
+    witness_in: Option<String>,
 ) {
     let prem = Premiums::for_board(p.n);
     let bias_name = match bias {
@@ -459,7 +539,7 @@ fn run_sampler(
     }
 
     if let (Some(rp), Some(idx)) = (report_json.as_ref(), only) {
-        report_one(p, &prem, &report.supports, idx, dict, max_steps, cap, rp);
+        report_one(p, &prem, &report.supports, idx, dict, max_steps, cap, rp, witness_in.as_deref());
     }
 
     if calibrate {
