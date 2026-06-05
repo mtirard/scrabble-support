@@ -696,6 +696,37 @@ fn hardness(turn: &Turn, word: &str) -> u32 {
     (0..26).map(|l| d[l] * VALUES[l]).sum()
 }
 
+/// Shannon entropy (nats) of a residual bag's letter distribution — the step-3
+/// (research/0014) feasibility model's dominant predictor: a balanced residual is
+/// likelier to admit a tail completion. `hardness` already spends high-*value*
+/// tiles early (it subsumes the model's `power` term), but it is blind to bag
+/// *balance*; this is the signal it misses, used as the value-ordering bonus below.
+fn bag_entropy(rem: &[u32; 26]) -> f64 {
+    let total: u32 = rem.iter().sum();
+    if total == 0 {
+        return 0.0;
+    }
+    let t = total as f64;
+    rem.iter()
+        .filter(|&&c| c > 0)
+        .map(|&c| {
+            let p = c as f64 / t;
+            -p * p.ln()
+        })
+        .sum()
+}
+
+/// Value-ordering weight on the bag-balance bonus (`REALISE_BALANCE_W`, default 0).
+/// 0 recovers pure hardest-first bit-for-bit (the entropy term is never computed and
+/// no extra randomness is drawn), so it is a backward-compatible A/B knob. Units are
+/// tile-value points per nat of residual-bag entropy (the `hardness` scale).
+fn balance_w() -> f64 {
+    static BALANCE_W: OnceLock<f64> = OnceLock::new();
+    *BALANCE_W.get_or_init(|| {
+        std::env::var("REALISE_BALANCE_W").ok().and_then(|s| s.parse().ok()).unwrap_or(0.0)
+    })
+}
+
 /// A committed turn on the greedy DFS stack.
 struct GFrame {
     t: usize,
@@ -848,10 +879,28 @@ fn sort_rand_hardest_first(
     idx: &mut [usize],
     rng: &mut Rng,
     temp: f64,
+    remcap: &[u32; 26],
 ) {
+    // `bw == 0` is the original path exactly: the balance term is skipped, so the
+    // key is `hardness + temp*gumbel` and the rng draw sequence is unchanged
+    // (verdict-identical to pre-research/0014). `bw > 0` adds the research/0014
+    // feasibility prior: prefer words that leave a higher-entropy residual bag.
+    let bw = balance_w();
     let mut keyed: Vec<(usize, f64)> = idx
         .iter()
-        .map(|&i| (i, hardness(turn, &pinned[i]) as f64 + temp * gumbel(rng)))
+        .map(|&i| {
+            let w = &pinned[i];
+            let mut key = hardness(turn, w) as f64 + temp * gumbel(rng);
+            if bw != 0.0 {
+                let d = demand1(turn, w);
+                let mut nrem = *remcap;
+                for l in 0..26 {
+                    nrem[l] = nrem[l].saturating_sub(d[l]);
+                }
+                key += bw * bag_entropy(&nrem);
+            }
+            (i, key)
+        })
         .collect();
     keyed.sort_by(|a, b| b.1.partial_cmp(&a.1).expect("finite keys"));
     for (slot, (i, _)) in keyed.into_iter().enumerate() {
@@ -873,7 +922,7 @@ fn feasible_ordered_v(
 ) -> Vec<usize> {
     let mut idx = feasible_filter(turn, pinned, remcap, budget);
     match rng {
-        Some(r) => sort_rand_hardest_first(turn, pinned, &mut idx, r, temp),
+        Some(r) => sort_rand_hardest_first(turn, pinned, &mut idx, r, temp, remcap),
         None => sort_hardest_first(turn, prem, pinned, &mut idx),
     }
     idx
