@@ -69,12 +69,26 @@ they just weren't fillable inside the budget. Means over the 235 realized: `uppe
 1600, score 1254, `lexical_tax` 346 (**21 % of the ceiling lost to the dictionary**).
 
 **Method caveat — read first.** `--best-score` bought **zero** uplift over greedy:
-`best_score − score == 0` for all 235 (`best_achievable = greedy.max(capped-clingo)`, and
-the `cap=300` `#maximize` never beat greedy — at m=14 it mostly fails to ground, exactly
-research/0006's intractable-`#maximize` regime). So the regression response, though labelled
-`best_score`, **is the greedy score** — ~15 % low in level (research/0001) but monotone in the
-levers, so the coefficients' *signs and relative magnitudes* stand; their absolute scale is a
-greedy lower bound. Sanity check passes: `corr(upper_bound, best_score) = 0.834`.
+`best_score − score == 0` for all 235. I instrumented `best_achievable` to find out *why*,
+and it is **not** intractable grounding (my first draft wrongly invoked research/0006): the
+capped `#maximize` **grounds and solves on every support** and returns the **exact same words
+greedy chose** — `same_words = true`, identical blank-free objective, on every realized
+support probed. The reason is the **cap, working as a pre-filter**: `capped_pools` hands clingo
+only each turn's top-`cap` words *by individual turn-score* — precisely the candidates greedy
+chases — and greedy's score-descending choice already attains that pool's blank-free optimum,
+so the `#maximize` confirms greedy rather than improving it. A cap-ladder probe (300 → 400 →
+800 → 3000) showed this is **not** candidate-starvation either: at `cap=400` clingo still
+picks greedy's words (`beats_greedy = false` on every support), and by `cap≈800` the
+`#maximize` goes intractable (>200 s for a *single* support — the branch-and-bound is
+super-linear in pool size, per `build_program`). So enlarging the candidate set changes
+neither the choice nor the score while wrecking tractability — greedy already sits at the
+score-optimal *realizable* fill, and the 21 % gap to `upper_bound` is the joint crossing+bag
+constraint tax the upper bound ignores, **not** greedy slack a maximizer could recover.
+Consequence for the regression: the response, though labelled `best_score`, **is the greedy
+score** — ~15 % low in level vs. the (unrealizable) per-turn-independent ceiling (research/0001)
+but monotone in the levers, so the coefficients' *signs and relative magnitudes* stand. Sanity
+check passes: `corr(upper_bound, best_score) = 0.834`. (See `reports/support358.md` for the
+top realized support, 1490, rendered.)
 
 ### Trap 1 — the realizability tax falls on topology, NOT on premium coverage
 
@@ -176,11 +190,26 @@ This sharpens ADR-0005's leverage thesis into a concrete support-selection direc
 > Density inflates the ceiling, but the ceiling is mostly lexical tax and the support becomes
 > unfillable.
 
-Two honest limits. (1) `best_score` added nothing over greedy at m=14 / cap=300, so these are
-greedy-score coefficients — directionally trustworthy, ~15 % low in level. (2) ~⅔ of
-`word_mult_sum`'s *ceiling* contribution is eaten by lexical tax, so the achievable payoff is a
-third of the headline ceiling gain. Both caveats lower the *magnitude* of the win, not its
-*direction*: word-multiplier coverage is the lever, density is a trap.
+Two honest limits. (1) These are **greedy-score** coefficients: the `#maximize` adds nothing
+over greedy here, but — verified by instrumentation — because greedy already attains the
+score-optimal realizable fill (clingo picks identical words), not because the optimiser fails.
+So the coefficients are directionally trustworthy and ~15 % low only relative to the
+*unrealizable* per-turn ceiling. (2) ~⅔ of `word_mult_sum`'s *ceiling* contribution is eaten by
+lexical tax, so the achievable payoff is a third of the headline ceiling gain. Both caveats
+lower the *magnitude* of the win, not its *direction*: word-multiplier coverage is the lever,
+density is a trap.
+
+### Side-finding: the capped `#maximize` is redundant, and "give it more freedom" doesn't help
+
+This run was the first close look at the `best_achievable` maximizer (the realiser got
+research/0007–0014; the optimiser did not). The result is a clean negative: over the capped
+pool the `#maximize` never improves on greedy because greedy's score-descending value ordering
+already lands on the blank-free optimum, and *raising* the cap to give clingo more candidates
+(a) doesn't change its choice (the extra words are strictly lower-scoring) and (b) blows up
+grounding by `cap≈800`. To actually beat greedy the optimiser would need a *different* objective
+or pool, not a bigger one — e.g. candidates chosen for crossing-flexibility rather than
+individual score, or a decomposed `#maximize` (the move that unblocked realization in
+research/0013). Filed as the real lever for any future "optimise the fill" work.
 
 ## Carried forward
 
