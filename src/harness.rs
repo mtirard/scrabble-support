@@ -16,7 +16,8 @@ use crate::fill::word_cells;
 use crate::params::Params;
 use crate::premium::Premiums;
 use crate::sample::{sample, Bias, Family, Played};
-use crate::score::{features, upper_bound, Features};
+use crate::profile::Profile;
+use crate::score::Features;
 use crate::solve::{realise_greedy, Effort, Outcome};
 use crate::topology::Topology;
 use crate::words::WordList;
@@ -156,8 +157,9 @@ pub fn record_for(
     optimise: bool,
 ) -> Record {
     let topo = Topology::from_played(p, played);
-    let f = features(prem, &topo);
-    let ub = upper_bound(prem, &topo);
+    // One traversal feeds both the aggregate and the ceiling (ADR-0006).
+    let prof = Profile::of(prem, &topo);
+    let (f, ub) = (prof.features, prof.upper_bound);
 
     let pools: Vec<Vec<String>> = topo
         .turns

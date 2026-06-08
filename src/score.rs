@@ -10,13 +10,9 @@
 //! spectral/homology ones (computed in WL from the emitted substrate) live
 //! elsewhere.
 
-use crate::bitboard::Bb;
-use crate::canon::d4_images;
-use crate::fill::word_cells;
-use crate::params::Params;
 use crate::premium::Premiums;
-use crate::topology::{Topology, Word};
-use crate::words::{BAG, VALUES};
+use crate::profile::Profile;
+use crate::topology::Topology;
 
 #[derive(Clone, Debug, Default)]
 pub struct Features {
@@ -64,167 +60,11 @@ pub struct Features {
     pub symmetry_residual: u32,
 }
 
-/// Word multiplier a word's *new* tiles earn (reused cells contribute none).
-fn word_mult(prem: &Premiums, word: &Word) -> u32 {
-    let mut m = 1u32;
-    for (i, &(r, c)) in word_cells(word).iter().enumerate() {
-        if word.overlaps.iter().any(|o| o.index - 1 == i) {
-            continue; // reused tile: no word premium
-        }
-        if prem.tw.get(r, c) {
-            m *= 3;
-        } else if prem.dw.get(r, c) {
-            m *= 2;
-        }
-    }
-    m
-}
-
-/// The support's occupied cell-set (union of every word's cells).
-fn occupied(topo: &Topology) -> Bb {
-    let mut b = Bb::ZERO;
-    for t in &topo.turns {
-        for (r, c) in word_cells(&t.word) {
-            b.set(r, c);
-        }
-    }
-    b
-}
-
-fn board_spatial(topo: &Topology) -> (f64, f64, u32) {
-    let p = Params::new(topo.n, topo.k, topo.m);
-    let occ = occupied(topo);
-    let cells = occ.cells();
-    let n = cells.len() as f64;
-
-    let (mut rmin, mut rmax, mut cmin, mut cmax) = (usize::MAX, 0usize, usize::MAX, 0usize);
-    let (mut rsum, mut csum) = (0f64, 0f64);
-    for &(r, c) in &cells {
-        rmin = rmin.min(r);
-        rmax = rmax.max(r);
-        cmin = cmin.min(c);
-        cmax = cmax.max(c);
-        rsum += r as f64;
-        csum += c as f64;
-    }
-    let bbox_area = ((rmax - rmin + 1) * (cmax - cmin + 1)) as f64;
-    let bbox_fill = n / bbox_area;
-
-    let centre = (topo.n / 2) as f64;
-    let (rc, cc) = (rsum / n, csum / n);
-    let centroid_offset = ((rc - centre).powi(2) + (cc - centre).powi(2)).sqrt();
-
-    let symmetry_residual = d4_images(&p, &occ)
-        .iter()
-        .skip(1) // image 0 is the identity
-        .map(|img| occ.xor(*img).popcount())
-        .min()
-        .unwrap_or(0);
-
-    (bbox_fill, centroid_offset, symmetry_residual)
-}
-
+/// The 19-field structural aggregate. **Thin shim over [`Profile::of`]** since
+/// ADR-0006 — the single `word_cells` traversal lives in `profile.rs`; this name
+/// is kept so `harness`/`tests` import paths don't churn.
 pub fn features(prem: &Premiums, topo: &Topology) -> Features {
-    let m = topo.turns.len() as u32;
-    let kp1 = topo.k + 1;
-
-    let mut f = Features {
-        word_count: m,
-        ..Default::default()
-    };
-
-    // Crossing-graph degree accumulator (per turn id, 1-based).
-    let mut degree = vec![0u32; topo.turns.len() + 1];
-
-    for t in &topo.turns {
-        let w = &t.word;
-        let cells = word_cells(w);
-
-        f.word_len_sum += w.length as u32;
-        f.longest_word = f.longest_word.max(w.length as u32);
-        if w.length > kp1 {
-            f.words_over_kp1 += 1;
-        }
-
-        let wm = word_mult(prem, w);
-        f.word_mult_sum += wm;
-        f.max_word_mult = f.max_word_mult.max(wm);
-        if wm >= 4 {
-            f.stacked_words += 1;
-        }
-
-        // New-tile premium counts and the double-dip (letter premium under a word
-        // multiplier). Each cell is a new tile in exactly one word.
-        for (i, &(r, c)) in cells.iter().enumerate() {
-            if w.overlaps.iter().any(|o| o.index - 1 == i) {
-                continue;
-            }
-            if prem.tw.get(r, c) {
-                f.tw += 1;
-            }
-            if prem.dw.get(r, c) {
-                f.dw += 1;
-            }
-            let on_tl = prem.tl.get(r, c);
-            let on_dl = prem.dl.get(r, c);
-            if on_tl {
-                f.tl += 1;
-            }
-            if on_dl {
-                f.dl += 1;
-            }
-            if (on_tl || on_dl) && wm >= 2 {
-                f.double_dip += 1;
-            }
-        }
-
-        // Reuse + crossing-graph edges.
-        let no = w.overlaps.len() as u32;
-        f.total_reuse += no;
-        f.max_overlaps_per_word = f.max_overlaps_per_word.max(no);
-        degree[t.id] += no;
-        for o in &w.overlaps {
-            degree[o.cross_turn] += 1;
-            let (r, c) = cells[o.index - 1];
-            if prem.tw.get(r, c) || prem.dw.get(r, c) || prem.tl.get(r, c) || prem.dl.get(r, c) {
-                f.reuse_on_premium += 1;
-            }
-        }
-    }
-
-    f.cyclomatic = f.total_reuse.saturating_sub(m.saturating_sub(1));
-    f.max_degree = degree.iter().copied().max().unwrap_or(0);
-
-    let (bbox_fill, centroid_offset, symmetry_residual) = board_spatial(topo);
-    f.bbox_fill = bbox_fill;
-    f.centroid_offset = centroid_offset;
-    f.symmetry_residual = symmetry_residual;
-
-    f
-}
-
-/// Letter multiplier of a single cell (1, 2, or 3).
-fn letter_mult(prem: &Premiums, r: usize, c: usize) -> u32 {
-    if prem.tl.get(r, c) {
-        3
-    } else if prem.dl.get(r, c) {
-        2
-    } else {
-        1
-    }
-}
-
-/// The 98 tile point values of the bag, sorted descending (blanks excluded — they
-/// score 0 and only ever displace a real tile at a loss, so the ceiling uses none).
-fn bag_values_desc() -> Vec<u32> {
-    let mut v = Vec::with_capacity(98);
-    for l in 0..26 {
-        for _ in 0..BAG[l] {
-            v.push(VALUES[l]);
-        }
-    }
-    v.sort_unstable_by(|a, b| b.cmp(a));
-    v
+    Profile::of(prem, topo).features
 }
 
 /// Analytic, solver-independent upper bound on a topology's total score.
@@ -238,32 +78,9 @@ fn bag_values_desc() -> Vec<u32> {
 /// bag's values, so the ceiling pairs the largest values with the largest
 /// leverages (rearrangement inequality). This drops only the dictionary / word-
 /// validity constraint — the very thing the weak solver is tied to.
+///
+/// **Thin shim over [`Profile::of`]** since ADR-0006 — the leverage map is built
+/// in the same single traversal that produces [`Features`].
 pub fn upper_bound(prem: &Premiums, topo: &Topology) -> u32 {
-    // Index new-tile cells by flat (r,c) so reuse leverage can be added to the
-    // physical tile, wherever it was first laid.
-    use std::collections::HashMap;
-    let mut leverage: HashMap<(usize, usize), u32> = HashMap::new();
-
-    let wmults: Vec<u32> = topo.turns.iter().map(|t| word_mult(prem, &t.word)).collect();
-
-    for (ti, t) in topo.turns.iter().enumerate() {
-        let w = &t.word;
-        let cells = word_cells(w);
-        for (i, &(r, c)) in cells.iter().enumerate() {
-            if w.overlaps.iter().any(|o| o.index - 1 == i) {
-                // Reused here: this word's multiplier pays out on the existing tile.
-                *leverage.entry((r, c)).or_insert(0) += wmults[ti];
-            } else {
-                // New tile of this word: letter premium × this word's multiplier.
-                *leverage.entry((r, c)).or_insert(0) += letter_mult(prem, r, c) * wmults[ti];
-            }
-        }
-    }
-
-    let mut levs: Vec<u32> = leverage.into_values().collect();
-    levs.sort_unstable_by(|a, b| b.cmp(a));
-    let values = bag_values_desc();
-
-    let uplift: u32 = levs.iter().zip(values.iter()).map(|(&l, &v)| l * v).sum();
-    50 * topo.turns.len() as u32 + uplift
+    Profile::of(prem, topo).upper_bound
 }

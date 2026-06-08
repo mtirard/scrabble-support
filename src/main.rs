@@ -9,7 +9,8 @@ use scrabble_support::params::Params;
 use scrabble_support::premium::Premiums;
 use scrabble_support::render::{render, render_order};
 use scrabble_support::sample::{sample, Bias, Family};
-use scrabble_support::score::{features, upper_bound, Features};
+use scrabble_support::profile::Profile;
+use scrabble_support::score::Features;
 use scrabble_support::topology::Topology;
 use scrabble_support::witness::is_reachable;
 
@@ -229,7 +230,7 @@ fn report_one(
     witness_in: Option<&str>,
 ) {
     use scrabble_support::calibrate::best_achievable_fill;
-    use scrabble_support::fill::{turn_cells, turn_score};
+    use scrabble_support::fill::turn_cells;
     use scrabble_support::solve::{realise_greedy, Outcome};
     use scrabble_support::words::WordList;
 
@@ -246,8 +247,6 @@ fn report_one(
         }
     };
     let topo = Topology::from_played(p, &supports[idx]);
-    let f = features(prem, &topo);
-    let ub = upper_bound(prem, &topo);
     let pools: Vec<Vec<String>> =
         topo.turns.iter().map(|t| words.of_len(t.word.length).to_vec()).collect();
     // Witness fill: load a saved one (skips the realise churn) or realise fresh.
@@ -287,6 +286,11 @@ fn report_one(
         eprintln!("could not write witness {wpath}: {e}");
     }
     let best = best_achievable_fill(&topo, prem, &pools, &greedy, cap);
+    // The single-traversal profile owns the per-play premium/score breakdown and
+    // the analytic ceiling (ADR-0006); the word text and blank positions below
+    // come from the fill itself.
+    let prof = Profile::realised(prem, &topo, &best);
+    let ub = prof.upper_bound;
 
     // Final board grid from the optimised fill.
     let n = topo.n;
@@ -301,51 +305,38 @@ fn report_one(
     let board: Vec<String> =
         grid.iter().map(|row| format!("\"{}\"", row.iter().collect::<String>())).collect();
 
-    // Per-play rows (in play/turn order).
-    let mut turns = Vec::with_capacity(topo.turns.len());
-    for (ti, turn) in topo.turns.iter().enumerate() {
-        let w = &turn.word;
-        let word = &best.words[ti];
-        let bl = &best.blanks[ti];
-        let (mut tw, mut dw, mut tl, mut dl) = (0u32, 0u32, 0u32, 0u32);
-        for (i, &(r, c)) in turn_cells(turn).iter().enumerate() {
-            if w.overlaps.iter().any(|o| o.index - 1 == i) {
-                continue; // reused tile: no premium credited to this play
-            }
-            if prem.tw.get(r, c) {
-                tw += 1;
-            } else if prem.dw.get(r, c) {
-                dw += 1;
-            }
-            if prem.tl.get(r, c) {
-                tl += 1;
-            } else if prem.dl.get(r, c) {
-                dl += 1;
-            }
-        }
-        let blanks: Vec<String> = bl.iter().map(|b| b.to_string()).collect();
-        let overlaps: Vec<String> =
-            w.overlaps.iter().map(|o| format!("[{},{}]", o.index, o.cross_turn)).collect();
-        turns.push(format!(
-            "{{\"id\":{},\"word\":\"{}\",\"dir\":\"{}\",\"row\":{},\"col\":{},\"len\":{},\
-             \"new_tiles\":{},\"score\":{},\"blanks\":[{}],\"overlaps\":[{}],\
-             \"tw\":{},\"dw\":{},\"tl\":{},\"dl\":{}}}",
-            turn.id,
-            word,
-            w.direction,
-            w.row,
-            w.col,
-            w.length,
-            w.length - w.overlaps.len(),
-            turn_score(prem, turn, word, bl),
-            blanks.join(","),
-            overlaps.join(","),
-            tw,
-            dw,
-            tl,
-            dl
-        ));
-    }
+    // Per-play rows (in play/turn order). Geometry, premium counts and score come
+    // from the profile; the word string and blank positions from the fill.
+    let turns: Vec<String> = prof
+        .plays
+        .iter()
+        .enumerate()
+        .map(|(ti, pp)| {
+            let word = &best.words[ti];
+            let blanks: Vec<String> = best.blanks[ti].iter().map(|b| b.to_string()).collect();
+            let overlaps: Vec<String> =
+                pp.overlaps.iter().map(|(i, ct)| format!("[{i},{ct}]")).collect();
+            format!(
+                "{{\"id\":{},\"word\":\"{}\",\"dir\":\"{}\",\"row\":{},\"col\":{},\"len\":{},\
+                 \"new_tiles\":{},\"score\":{},\"blanks\":[{}],\"overlaps\":[{}],\
+                 \"tw\":{},\"dw\":{},\"tl\":{},\"dl\":{}}}",
+                pp.id,
+                word,
+                pp.direction,
+                pp.row,
+                pp.col,
+                pp.length,
+                pp.new_tiles,
+                pp.score.expect("realised profile stamps every play score"),
+                blanks.join(","),
+                overlaps.join(","),
+                pp.premiums.tw,
+                pp.premiums.dw,
+                pp.premiums.tl,
+                pp.premiums.dl,
+            )
+        })
+        .collect();
 
     let json = format!(
         "{{\"seed_index\":{idx},\"n\":{n},\"m\":{},\"feasibility_score\":{feas},\
@@ -353,7 +344,7 @@ fn report_one(
          \"board\":[{}],\"turns\":[{}]}}",
         p.m,
         best.score,
-        f.cyclomatic,
+        prof.features.cyclomatic,
         board.join(","),
         turns.join(",")
     );
@@ -443,7 +434,8 @@ fn run_sampler(
         .iter()
         .map(|pl| {
             let topo = Topology::from_played(p, pl);
-            (upper_bound(&prem, &topo), features(&prem, &topo), pl)
+            let prof = Profile::of(&prem, &topo);
+            (prof.upper_bound, prof.features, pl)
         })
         .collect();
     scored.sort_by_key(|x| std::cmp::Reverse(x.0));

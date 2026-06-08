@@ -12,6 +12,7 @@ pub mod legality;
 pub mod movegen;
 pub mod params;
 pub mod premium;
+pub mod profile;
 pub mod render;
 pub mod sample;
 pub mod score;
