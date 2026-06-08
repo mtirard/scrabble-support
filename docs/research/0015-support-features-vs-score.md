@@ -1,9 +1,8 @@
-# 0015 — Which support features buy score? (premium coverage & cyclomatic vs realised score)
+# 0015 — Which support features buy score? Word-multiplier coverage is the lever; cyclomatic is an artifact that only costs realizability
 
-> **STATUS: PLAN / SCAFFOLD — not yet run.** This document states the question, the
-> method, and the two confounds that must be controlled *before* any coefficient is
-> believed. A fresh session fills in the Results / Conclusion sections from a real
-> harvest. Companion analysis: `docs/research/0015.wl`.
+> **STATUS: RUN — results below.** Harvest seed 101, `15 7 14 --crossing --samples 400
+> --best-score --cap 300` (4184 s, commit of `docs/research/0015/supports.json`).
+> Companion analysis: `docs/research/0015.wl` (run it with the dataset as `$1`).
 
 ## The question
 
@@ -64,14 +63,124 @@ variance-decomposition / rank check.
 
 ## Results
 
-_TODO (fresh session): fill from the harvest. Lead with the per-bucket realization rate
-table (trap 1), the feature collinearity matrix (trap 2), THEN the score regression with
-honest CIs. Negative results are the prize — if premium coverage doesn't net positive
-once realizability cost is netted out, that is the finding._
+**Harvest.** 400 sampled crossing supports: **235 Realized, 165 BudgetHit, 0 Exhausted**.
+All censoring is budget-hit at the 1 M-step greedy cap — no support was proven infeasible,
+they just weren't fillable inside the budget. Means over the 235 realized: `upper_bound`
+1600, score 1254, `lexical_tax` 346 (**21 % of the ceiling lost to the dictionary**).
+
+**Method caveat — read first.** `--best-score` bought **zero** uplift over greedy:
+`best_score − score == 0` for all 235 (`best_achievable = greedy.max(capped-clingo)`, and
+the `cap=300` `#maximize` never beat greedy — at m=14 it mostly fails to ground, exactly
+research/0006's intractable-`#maximize` regime). So the regression response, though labelled
+`best_score`, **is the greedy score** — ~15 % low in level (research/0001) but monotone in the
+levers, so the coefficients' *signs and relative magnitudes* stand; their absolute scale is a
+greedy lower bound. Sanity check passes: `corr(upper_bound, best_score) = 0.834`.
+
+### Trap 1 — the realizability tax falls on topology, NOT on premium coverage
+
+Realization rate `P(realize)` by feature quartile (low→high). This is the survivorship that
+a naive `score ~ feature` fit conditions away:
+
+| feature (low→high quartile) | Q1 | Q2 | Q3 | Q4 |
+|---|---:|---:|---:|---:|
+| **cyclomatic** (≡ total_reuse) | 0.89 | 0.67 | 0.64 | **0.38** |
+| max_degree (2 buckets) | 0.80 | — | — | 0.48 |
+| tw | 0.50 | 0.51 | 0.50 | **0.69** |
+| dw | 0.52 | 0.58 | 0.53 | **0.71** |
+| word_mult_sum | 0.51 | 0.51 | 0.55 | **0.77** |
+| double_dip | 0.43 | 0.55 | 0.60 | **0.70** |
+
+The two clusters move in **opposite directions**. Topological density (cyclomatic / reuse /
+degree) **halves** realizability from Q1→Q4; premium coverage (tw/dw/word_mult_sum/double_dip)
+*rises* into the top quartile. Survivorship contrast on the means: realized supports average
+cyclomatic **5.2** vs budget-hit **6.8**, but word_mult_sum **31.2** vs **29.0**. So the score
+fit's selection bias is a cyclomatic problem, not a premium-coverage problem — premium-dense
+supports survive at least as often as sparse ones. The two-stage picture is clean: premium
+coverage buys score (below) with no realizability penalty; topological density buys a wrecked
+`P(realize)` for no identifiable score gain.
+
+### Trap 2 — cyclomatic is an exact affine artifact (research/0005 confirmed to the integer)
+
+| | cyclomatic | total_reuse | max_degree | max_overlaps | word_len_sum |
+|---|---:|---:|---:|---:|---:|
+| cyclomatic | 1.00 | **1.00** | 0.54 | 0.68 | **1.00** |
+| max_degree | 0.54 | 0.54 | 1.00 | 0.72 | 0.54 |
+
+`corr(cyclomatic, total_reuse) = corr(cyclomatic, word_len_sum) = 1.000`, and exactly
+`word_len_sum − cyclomatic = 111` for **all 400 records** (m=14 fixed ⇒ `word_len_sum =
+cyclomatic + const`). Cyclomatic is an affine relabeling of total reuse and of total tile
+count — it carries no independent information. Its coefficient is read as "the reuse/size
+axis," never as "graph cycles." Only one representative (cyclomatic) is kept in the score fit.
+
+### E[score | realized] ~ features (n = 235, R² = 0.83, adj 0.82)
+
+Standardized coefficients (|std.coef| = comparable importance); `***` p<0.01, `*` p<0.05:
+
+| feature | coef | p | std.coef |
+|---|---:|---:|---:|
+| **word_mult_sum** | +13.0 | 0.000 *** | **0.95** |
+| tl | +6.7 | 0.001 *** | 0.20 |
+| max_word_mult | **−4.8** | 0.002 *** | **−0.18** |
+| dw | +8.3 | 0.043 * | 0.15 |
+| dl | +3.2 | 0.073 | 0.10 |
+| cyclomatic | +3.5 | 0.006 *** | 0.10 |
+| tw | +6.3 | 0.372 | 0.12 |
+| stacked_words / double_dip / reuse_on_premium / bbox_fill | — | ns | <0.1 |
+
+**`word_mult_sum` is the lever, by an order of magnitude** (std 0.95, ~10× the next; univariate
+`corr = 0.881`). The sum of per-play word multipliers explains most of the cross-support score
+variance. Raw TW/DW *counts* add little once it is in the model (it already encodes them as
+×3/×2); `tw` is outright insignificant. Two nuances sharpen the lever:
+
+- **`max_word_mult` is negative** (std −0.18, p=0.002): holding the *sum* fixed, concentrating
+  multiplier mass into one hero play scores **worse** than spreading it across plays. This
+  refines the support128 anchor ("two TW×2 plays carrying a third of the score") — breadth of
+  word-multiplier coverage beats a single big multiplier.
+- **`tl` (triple-letter) is a real secondary lever** (std 0.20, p=0.001), independent of
+  word_mult_sum (letter premiums aren't in it).
+
+Cyclomatic's coefficient flips sign with conditioning — **−0.124 univariate, +0.10 in the fit** —
+the classic suppression signature of a collinear artifact. It buys no score (and per trap 1
+costs half your realizability).
+
+### Secondary — premium word-multiplier coverage is ~⅔ self-eroding via lexical tax
+
+`corr(upper_bound, lexical_tax) = 0.969`: ceiling and tax rise almost in lockstep. Regressing
+the tax (R²=0.79):
+
+| feature | coef | p |
+|---|---:|---:|
+| word_mult_sum | +28.4 | 0.000 |
+| prem_count (tw+dw+tl+dl) | −5.5 | 0.030 |
+
+`word_mult_sum` lifts the *ceiling* ~+41/unit but only **+13 reaches achievable score** — the
+other **~+28 is lost to dictionary tax**. The lever still nets strongly positive (+13, with no
+realizability cost), but it is partly self-eroding: the denser the word-multiplier coverage, the
+harder the dictionary makes it to cash in. Holding word_mult_sum fixed, more premium *cells*
+slightly *reduce* tax (−5.5, p=0.03) — bare letter premiums are cheaper to capture than word
+multipliers.
 
 ## Conclusion
 
-_TODO._
+Among realizable supports, the single dominant score lever is **word-multiplier coverage
+(`word_mult_sum`)** — std coef 0.95, +13 achievable points per unit — and crucially it carries
+**no realizability penalty** (premium-dense supports realize as often or more, trap 1). Triple-
+letter coverage is a genuine secondary lever. The suspected cyclomatic lever is a non-finding
+three times over: it is an *exact* affine artifact of reuse/size (trap 2), its univariate score
+correlation is *negative*, and it *halves* `P(realize)` (trap 1).
+
+This sharpens ADR-0005's leverage thesis into a concrete support-selection directive:
+
+> **Pick supports with broad word-multiplier coverage spread across many plays (not one hero
+> multiplier), take the triple-letter cells, and AVOID topological density (reuse / cyclomatic).**
+> Density inflates the ceiling, but the ceiling is mostly lexical tax and the support becomes
+> unfillable.
+
+Two honest limits. (1) `best_score` added nothing over greedy at m=14 / cap=300, so these are
+greedy-score coefficients — directionally trustworthy, ~15 % low in level. (2) ~⅔ of
+`word_mult_sum`'s *ceiling* contribution is eaten by lexical tax, so the achievable payoff is a
+third of the headline ceiling gain. Both caveats lower the *magnitude* of the win, not its
+*direction*: word-multiplier coverage is the lever, density is a trap.
 
 ## Carried forward
 
