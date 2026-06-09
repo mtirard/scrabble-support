@@ -197,6 +197,159 @@ pub fn sample_pinwheel(
     }
 }
 
+/// **Fix the four frames, free the scaffold.** Collect up to `n_samples` distinct
+/// full clean-crossing supports that lay the four edge `segments` (a chirality of
+/// [`crate::pinwheel::frame_segments`]) as ×9 frame words, while the connecting
+/// structure (opener + spokes) is found freely by a guided randomised DFS rather
+/// than hand-pinned. Per the design correction (the rigid spoke scaffold gridded
+/// the board): the search may touch a frame segment only at **one non-TW interior
+/// cell** (the crossing a spoke delivers) and **never** on a TW cell, so the 8
+/// triples are reserved for the frame plays — the rest of the board is open.
+///
+/// Goal: reach `m` plays with all four frames placed. A frame play is recognised
+/// when a generated clean-crossing move lies within a segment and covers both its
+/// TW as new tiles; the move is only ever offered by `generate_crossing_moves`, so
+/// the family invariants (single clean crossing, no incidental adjacency, gapless)
+/// hold for free.
+pub fn sample_frames(
+    p: &Params,
+    segments: &[(Bb, Bb); 4],
+    n_samples: usize,
+    seed: u64,
+    max_attempts: u64,
+) -> SampleReport {
+    let openers = generate_openers(p);
+    let mut rng = Rng::new(seed);
+    let mut found: HashMap<Bb, Played> = HashMap::new();
+    let mut attempts = 0u64;
+    let mut deepest = 1usize;
+
+    while found.len() < n_samples && attempts < max_attempts {
+        attempts += 1;
+        let opener = openers[rng.below(openers.len())];
+        let mut budget = 400_000u64;
+        let mut path = vec![opener];
+        if frame_descend(
+            p, segments, &opener, 1, 0u8, &mut rng, &mut budget, &mut deepest, &mut path,
+        ) {
+            let support = path.iter().fold(Bb::ZERO, |acc, b| acc.or(*b));
+            found
+                .entry(canonical(p, &support))
+                .or_insert(Played { support, blocks: path.clone() });
+        }
+    }
+
+    let mut keyed: Vec<(Bb, Played)> = found.into_iter().collect();
+    keyed.sort_by_key(|(canon, _)| canon.0);
+    SampleReport {
+        supports: keyed.into_iter().map(|(_, pl)| pl).collect(),
+        attempts,
+        deepest,
+    }
+}
+
+/// Which frame (`0..4`) a move *completes*: the move lies within a not-yet-placed
+/// segment and covers both its TW cells as new tiles (so it scores ×9). `None`
+/// for a scaffold move.
+fn frame_completed(m: &Bb, segments: &[(Bb, Bb); 4], done: u8) -> Option<usize> {
+    for (i, (seg, tw)) in segments.iter().enumerate() {
+        if done & (1 << i) != 0 {
+            continue;
+        }
+        if m.and(*seg) == *m && m.and(*tw) == *tw {
+            return Some(i);
+        }
+    }
+    None
+}
+
+/// Guided randomised DFS for [`sample_frames`]: free clean-crossing growth that
+/// must place all four frames by depth `m`. Scaffold moves are rejected if they
+/// touch a pending frame's TW cells or would put a 2nd cell on a pending segment
+/// (a segment carries exactly one crossing before its frame is laid). Move order:
+/// frame completions first, then crossing-creators (a cell on a pending segment),
+/// then the rest — random within each tier.
+#[allow(clippy::too_many_arguments)]
+fn frame_descend(
+    p: &Params,
+    segments: &[(Bb, Bb); 4],
+    board: &Bb,
+    depth: usize,
+    done: u8,
+    rng: &mut Rng,
+    budget: &mut u64,
+    deepest: &mut usize,
+    path: &mut Vec<Bb>,
+) -> bool {
+    if depth > *deepest {
+        *deepest = depth;
+    }
+    if depth == p.m {
+        return done == 0b1111;
+    }
+    if *budget == 0 {
+        return false;
+    }
+    // Prune: not enough plays left to place the remaining frames.
+    let remaining_frames = 4 - done.count_ones() as usize;
+    if p.m - depth < remaining_frames {
+        return false;
+    }
+    *budget -= 1;
+
+    // Classify and filter the legal clean-crossing moves into priority tiers.
+    let mut tiered: Vec<(i32, Bb)> = Vec::new();
+    for m in generate_crossing_moves(p, board) {
+        if let Some(_i) = frame_completed(&m, segments, done) {
+            tiered.push((2, m));
+            continue;
+        }
+        // Scaffold move: must not waste any pending frame's TW, and may add at
+        // most one (non-TW) cell to a pending segment (the single crossing).
+        let mut ok = true;
+        let mut creates_crossing = false;
+        for (i, (seg, tw)) in segments.iter().enumerate() {
+            if done & (1 << i) != 0 {
+                continue;
+            }
+            if !m.and(*tw).is_zero() {
+                ok = false; // would consume a triple on a connector
+                break;
+            }
+            let added = m.and(*seg).popcount();
+            if board.and(*seg).popcount() + added >= 2 {
+                ok = false; // a segment carries at most one crossing pre-frame
+                break;
+            }
+            if added == 1 {
+                creates_crossing = true;
+            }
+        }
+        if ok {
+            tiered.push((if creates_crossing { 1 } else { 0 }, m));
+        }
+    }
+    if tiered.is_empty() {
+        return false;
+    }
+    rng.shuffle(&mut tiered); // random within tier (stable sort keeps tiers)
+    tiered.sort_by_key(|&(t, _)| std::cmp::Reverse(t));
+
+    for (_, m) in tiered {
+        let nd = match frame_completed(&m, segments, done) {
+            Some(i) => done | (1 << i),
+            None => done,
+        };
+        let child = board.or(m);
+        path.push(m);
+        if frame_descend(p, segments, &child, depth + 1, nd, rng, budget, deepest, path) {
+            return true;
+        }
+        path.pop();
+    }
+    false
+}
+
 /// Collect up to `n_samples` distinct canonical full supports.
 pub fn sample(
     p: &Params,

@@ -121,6 +121,46 @@ pub fn core_blocks() -> Vec<Bb> {
     ]
 }
 
+/// The four edge **frame segments** for one pinwheel chirality, the targets a
+/// frame-seeded search must realise as ×9 words (`sample::sample_frames`). Each
+/// entry is `(segment, tw)`: the 8 edge cells the length-8 frame word occupies,
+/// and the 2 TW cells on it (a corner + the adjacent edge-mid). The pinwheel
+/// pairs each corner with the mid one quarter-turn away so each corner/mid is
+/// claimed once; `chirality = false` is clockwise, `true` its mirror.
+///
+/// Only the frames are fixed — *not* the spokes. A search frees the entire
+/// scaffold (opener + connectors that feed each frame's single crossing) and may
+/// touch a segment only at one **non-TW** interior cell (the crossing); the TW
+/// cells are reserved for the frame play so the triples are never wasted on a
+/// connector (`sample::sample_frames` enforces both as hard filters).
+pub fn frame_segments(chirality: bool) -> [(Bb, Bb); 4] {
+    let row = |r: usize, c0: usize, c1: usize| {
+        let mut b = Bb::ZERO;
+        for c in c0..=c1 { b.set(r, c); }
+        b
+    };
+    let col = |c: usize, r0: usize, r1: usize| {
+        let mut b = Bb::ZERO;
+        for r in r0..=r1 { b.set(r, c); }
+        b
+    };
+    if !chirality {
+        [
+            (row(0, 0, 7),   cells(&[(0, 0), (0, 7)])),    // top:    TL corner + top-mid
+            (col(14, 0, 7),  cells(&[(0, 14), (7, 14)])),  // right:  TR corner + right-mid
+            (row(14, 7, 14), cells(&[(14, 7), (14, 14)])), // bottom: bottom-mid + BR corner
+            (col(0, 7, 14),  cells(&[(7, 0), (14, 0)])),   // left:   left-mid + BL corner
+        ]
+    } else {
+        [
+            (row(0, 7, 14),  cells(&[(0, 7), (0, 14)])),   // top:    top-mid + TR corner
+            (col(14, 7, 14), cells(&[(7, 14), (14, 14)])), // right:  right-mid + BR corner
+            (row(14, 0, 7),  cells(&[(14, 0), (14, 7)])),  // bottom: BL corner + bottom-mid
+            (col(0, 0, 7),   cells(&[(0, 0), (7, 0)])),    // left:   TL corner + left-mid
+        ]
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -182,6 +222,57 @@ mod tests {
                     blocks.iter().any(|b| b.get(r, c)),
                     "TW ({r},{c}) is not a new tile of any play"
                 );
+            }
+        }
+    }
+
+    /// Both chiralities of `frame_segments` are 4 disjoint 8-cell edge segments
+    /// carrying exactly 2 TW each, together covering all 8 TW.
+    #[test]
+    fn frame_segments_cover_8_tw_two_per_segment() {
+        let prem = Premiums::standard();
+        for chir in [false, true] {
+            let segs = frame_segments(chir);
+            let mut union_tw = Bb::ZERO;
+            let mut union_seg = Bb::ZERO;
+            for (seg, tw) in segs.iter() {
+                assert_eq!(seg.popcount(), 8, "frame segment is 8 cells");
+                assert_eq!(tw.popcount(), 2, "frame carries 2 TW");
+                assert_eq!(tw.and(*seg), *tw, "the 2 TW lie on the segment");
+                assert_eq!(tw.and(prem.tw), *tw, "both are real TW squares");
+                assert!(union_seg.and(*seg).is_zero(), "segments are disjoint");
+                union_tw = union_tw.or(*tw);
+                union_seg = union_seg.or(*seg);
+            }
+            assert_eq!(union_tw, prem.tw, "the 4 frames cover all 8 TW");
+        }
+    }
+
+    /// `sample_frames` (fix frames, free scaffold) returns full m=14 supports that
+    /// cover all 8 TW with four ×9 frame words — the scaffold is found, not pinned.
+    #[test]
+    fn sample_frames_yields_all8_four_x9() {
+        use crate::sample::sample_frames;
+        let p = Params::standard();
+        let prem = Premiums::standard();
+        for chir in [false, true] {
+            let segs = frame_segments(chir);
+            let rep = sample_frames(&p, &segs, 3, 7, 5_000);
+            assert!(!rep.supports.is_empty(), "chirality {chir}: found no frame support");
+            for pl in &rep.supports {
+                assert_eq!(pl.blocks.len(), p.m);
+                assert_eq!(prem.tw.and(pl.support), prem.tw, "all 8 TW covered");
+                let topo = Topology::from_played(&p, pl);
+                let x9 = topo.turns.iter().filter(|t| {
+                    let w = &t.word;
+                    if w.length != 8 { return false; }
+                    let cs = crate::fill::turn_cells(t);
+                    let tw_new = cs.iter().enumerate().filter(|(i, &(r, c))| {
+                        !w.overlaps.iter().any(|o| o.index - 1 == *i) && prem.tw.get(r, c)
+                    }).count();
+                    tw_new == 2
+                }).count();
+                assert_eq!(x9, 4, "support should have four ×9 frame words");
             }
         }
     }

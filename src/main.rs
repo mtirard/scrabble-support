@@ -102,6 +102,14 @@ fn main() {
         // sampler only fill the remaining plays, instead of pure random growth.
         // Forces the Crossing family (the seed's family).
         let pinwheel = args.iter().any(|a| a == "--pinwheel");
+        // Fix only the four ×9 frames, free the scaffold: a guided search finds the
+        // connectors (src/pinwheel.rs::frame_segments, sample::sample_frames). `Some`
+        // selects the chirality (`--mirror` = the reflected pinwheel).
+        let frames = if args.iter().any(|a| a == "--frames") {
+            Some(args.iter().any(|a| a == "--mirror"))
+        } else {
+            None
+        };
         // Realise/optimise only the support at this sample index (the rest are still
         // sampled — cheap — to keep index `i` identical to a full run, but skipped in
         // the expensive realise+#maximize step). For drilling into one support.
@@ -115,7 +123,7 @@ fn main() {
         run_sampler(
             &p, n_samples, seed, max_attempts, bias, family, emit, realise, &dict, dataset,
             max_steps, calibrate, cap, resolve_budget_hit, clingo_realise, batch, best_score, only,
-            report_json, witness_in, pinwheel,
+            report_json, witness_in, pinwheel, frames,
         );
         return;
     }
@@ -384,10 +392,14 @@ fn run_sampler(
     report_json: Option<String>,
     witness_in: Option<String>,
     pinwheel: bool,
+    frames: Option<bool>,
 ) {
     let prem = Premiums::for_board(p.n);
-    // The pinwheel seed is a Crossing-family support, so force that family.
-    let family = if pinwheel { Family::Crossing } else { family };
+    // Both the pinwheel seed and the frames search are Crossing-family supports;
+    // both rank candidates by upper_bound so `--only i` drills the i-th best.
+    let ranked_mode = pinwheel || frames.is_some();
+    let family = if ranked_mode { Family::Crossing } else { family };
+    let pinwheel = ranked_mode;
     let bias_name = match bias {
         Bias::Uniform => "uniform",
         Bias::Sparse => "sparse",
@@ -410,7 +422,10 @@ fn run_sampler(
         }
     );
     let start = std::time::Instant::now();
-    let report = if pinwheel {
+    let report = if let Some(chirality) = frames {
+        let segs = scrabble_support::pinwheel::frame_segments(chirality);
+        scrabble_support::sample::sample_frames(p, &segs, n_samples, seed, max_attempts)
+    } else if pinwheel {
         scrabble_support::sample::sample_pinwheel(p, n_samples, seed, max_attempts, bias)
     } else {
         sample(p, n_samples, seed, max_attempts, bias, family)
