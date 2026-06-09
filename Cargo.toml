@@ -7,6 +7,10 @@ edition = "2021"
 name = "supports"
 path = "src/main.rs"
 
+[[bin]]
+name = "spike_cross"
+path = "src/bin/spike_cross.rs"
+
 [lib]
 name = "scrabble_support"
 path = "src/lib.rs"
