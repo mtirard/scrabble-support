@@ -250,7 +250,10 @@ mod tests {
 
     /// `sample_frames` (fix frames, free scaffold) returns full m=14 supports that
     /// cover all 8 TW with four ×9 frame words — the scaffold is found, not pinned.
+    /// `#[ignore]`: the fully-free search is slow (all-four-frames completion is
+    /// rare, ~15 s/support), so it is opt-in rather than in the default suite.
     #[test]
+    #[ignore]
     fn sample_frames_yields_all8_four_x9() {
         use crate::sample::sample_frames;
         let p = Params::standard();

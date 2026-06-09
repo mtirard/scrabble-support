@@ -297,10 +297,12 @@ fn frame_descend(
     }
     *budget -= 1;
 
-    // Classify and filter the legal clean-crossing moves into priority tiers.
+    // Classify and filter the legal clean-crossing moves into priority tiers:
+    //   2 = frame completion, 1 = crossing-creator (a cell on a pending segment),
+    //   0 = other scaffold. Random within a tier (shuffle, then stable sort).
     let mut tiered: Vec<(i32, Bb)> = Vec::new();
     for m in generate_crossing_moves(p, board) {
-        if let Some(_i) = frame_completed(&m, segments, done) {
+        if frame_completed(&m, segments, done).is_some() {
             tiered.push((2, m));
             continue;
         }
