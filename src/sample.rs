@@ -139,6 +139,64 @@ fn descend(
     false
 }
 
+/// Collect up to `n_samples` distinct full supports that **extend the pinwheel
+/// seed** ([`crate::pinwheel::core_blocks`]) — the 8 hand-built plays whose three
+/// ×9 frame words cover 6 triple-word squares as new tiles. The seed is the fixed
+/// prefix of every attempt; the randomised DFS only fills the remaining `m-8`
+/// plays (from the `Crossing` family, the seed's family), so the 6-TW / three-×9
+/// floor holds for every returned support by construction. No corpus filtering:
+/// the growth sampler reaches this much TW coverage with probability ≈ 0, which
+/// is the whole reason to seed. (The all-8-TW ideal,
+/// [`crate::pinwheel::all8_frame_core`], is provably un-completable to m=14 — see
+/// its docs — so the sampler seeds the 3-frame core instead.)
+pub fn sample_pinwheel(
+    p: &Params,
+    n_samples: usize,
+    seed: u64,
+    max_attempts: u64,
+    bias: Bias,
+) -> SampleReport {
+    let core = crate::pinwheel::core_blocks();
+    assert!(core.len() <= p.m, "seed has more plays than m");
+    let core_board = core.iter().fold(Bb::ZERO, |acc, b| acc.or(*b));
+
+    let mut rng = Rng::new(seed);
+    let mut found: HashMap<Bb, Played> = HashMap::new();
+    let mut attempts = 0u64;
+    let mut deepest = core.len();
+
+    while found.len() < n_samples && attempts < max_attempts {
+        attempts += 1;
+        let mut budget = 200_000u64;
+        let mut path = core.clone();
+        if descend(
+            p,
+            &core_board,
+            core.len(),
+            &mut rng,
+            &mut budget,
+            &mut deepest,
+            bias,
+            Family::Crossing,
+            &mut path,
+        ) {
+            let support = path.iter().fold(Bb::ZERO, |acc, b| acc.or(*b));
+            found
+                .entry(canonical(p, &support))
+                .or_insert(Played { support, blocks: path });
+        }
+    }
+
+    let mut keyed: Vec<(Bb, Played)> = found.into_iter().collect();
+    keyed.sort_by_key(|(canon, _)| canon.0);
+
+    SampleReport {
+        supports: keyed.into_iter().map(|(_, pl)| pl).collect(),
+        attempts,
+        deepest,
+    }
+}
+
 /// Collect up to `n_samples` distinct canonical full supports.
 pub fn sample(
     p: &Params,

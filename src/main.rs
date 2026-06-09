@@ -98,6 +98,10 @@ fn main() {
         let clingo_realise = args.iter().any(|a| a == "--clingo-realise");
         let batch = flag_val(&args, "--batch").and_then(|s| s.parse().ok()).unwrap_or(3);
         let best_score = args.iter().any(|a| a == "--best-score");
+        // Seed the constructive all-8-TW pinwheel (src/pinwheel.rs) and let the
+        // sampler only fill the remaining plays, instead of pure random growth.
+        // Forces the Crossing family (the seed's family).
+        let pinwheel = args.iter().any(|a| a == "--pinwheel");
         // Realise/optimise only the support at this sample index (the rest are still
         // sampled — cheap — to keep index `i` identical to a full run, but skipped in
         // the expensive realise+#maximize step). For drilling into one support.
@@ -111,7 +115,7 @@ fn main() {
         run_sampler(
             &p, n_samples, seed, max_attempts, bias, family, emit, realise, &dict, dataset,
             max_steps, calibrate, cap, resolve_budget_hit, clingo_realise, batch, best_score, only,
-            report_json, witness_in,
+            report_json, witness_in, pinwheel,
         );
         return;
     }
@@ -379,8 +383,11 @@ fn run_sampler(
     only: Option<usize>,
     report_json: Option<String>,
     witness_in: Option<String>,
+    pinwheel: bool,
 ) {
     let prem = Premiums::for_board(p.n);
+    // The pinwheel seed is a Crossing-family support, so force that family.
+    let family = if pinwheel { Family::Crossing } else { family };
     let bias_name = match bias {
         Bias::Uniform => "uniform",
         Bias::Sparse => "sparse",
@@ -403,7 +410,11 @@ fn run_sampler(
         }
     );
     let start = std::time::Instant::now();
-    let report = sample(p, n_samples, seed, max_attempts, bias, family);
+    let report = if pinwheel {
+        scrabble_support::sample::sample_pinwheel(p, n_samples, seed, max_attempts, bias)
+    } else {
+        sample(p, n_samples, seed, max_attempts, bias, family)
+    };
     let elapsed = start.elapsed();
 
     println!(
@@ -439,6 +450,24 @@ fn run_sampler(
         })
         .collect();
     scored.sort_by_key(|x| std::cmp::Reverse(x.0));
+
+    // Pinwheel: confirm every candidate covers all 8 TW (the invariant the seed
+    // guarantees), and rank candidates by upper_bound so `--only i` drills the
+    // i-th *best* candidate rather than the raw (canonical-bits) sample order.
+    let ranked: Vec<scrabble_support::sample::Played> =
+        scored.iter().map(|(_, _, pl)| (*pl).clone()).collect();
+    if pinwheel {
+        let all8 = scored.iter().all(|(_, f, _)| f.tw == 8);
+        let min_tw = scored.iter().map(|(_, f, _)| f.tw).min().unwrap_or(0);
+        println!(
+            "pinwheel: {} candidates, all-8-TW={} (min TW={}); ub range {}..{}",
+            scored.len(),
+            all8,
+            min_tw,
+            scored.last().map_or(0, |x| x.0),
+            scored.first().map_or(0, |x| x.0),
+        );
+    }
 
     // Full-sample feature spread: is the generator covering a wide range, or
     // clustering on one kind of shape?
@@ -531,7 +560,10 @@ fn run_sampler(
     }
 
     if let (Some(rp), Some(idx)) = (report_json.as_ref(), only) {
-        report_one(p, &prem, &report.supports, idx, dict, max_steps, cap, rp, witness_in.as_deref());
+        // Pinwheel drills the ub-ranked list; the default path keeps the raw
+        // sample order (so existing `--only` reproductions are unchanged).
+        let supports = if pinwheel { &ranked } else { &report.supports };
+        report_one(p, &prem, supports, idx, dict, max_steps, cap, rp, witness_in.as_deref());
     }
 
     if calibrate {
