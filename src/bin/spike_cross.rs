@@ -120,6 +120,49 @@ fn main() {
     let w7: HashSet<Vec<u8>> = by_len[&7].iter().cloned().collect();
     eprintln!("15->{}  8->{}  7->{}", w15.len(), w8.len(), w7.len());
 
+    // ---------- prevalence: how common are line-fillable 15-letter words? ----------
+    // block-capable: some interior 8-substring is a word (enough for an INHERITED line —
+    //   col 7, row 0, row 14 — whose crossing tile is supplied by an earlier word).
+    // opener-capable: also has a valid 7-opener (needed for row 7, which has no inherited tile).
+    let (mut block_cap, mut opener_cap) = (0u32, 0u32);
+    let mut centre_block = [0u32; 26];
+    let mut centre_opener = [0u32; 26];
+    for w in w15 {
+        let (mut hb, mut ho) = (false, false);
+        for s in 1..=6usize {
+            if w8.contains(&w[s..s + 8]) {
+                hb = true;
+                if w7.contains(&w[s..s + 7]) || w7.contains(&w[s + 1..s + 8]) {
+                    ho = true;
+                }
+            }
+        }
+        if hb {
+            block_cap += 1;
+            centre_block[li(w[7])] += 1;
+        }
+        if ho {
+            opener_cap += 1;
+            centre_opener[li(w[7])] += 1;
+        }
+    }
+    let cross_letters = (0..26).filter(|&l| centre_opener[l] > 0 && centre_block[l] > 0).count();
+    eprintln!(
+        "prevalence: block-capable {}/{}  opener-capable {}/{}  cross-feasible centre letters {}/26",
+        block_cap,
+        w15.len(),
+        opener_cap,
+        w15.len(),
+        cross_letters
+    );
+    eprint!("centre-letter (pos7) histogram of block-capable words: ");
+    for l in 0..26 {
+        if centre_block[l] > 0 {
+            eprint!("{}={} ", (b'A' + l as u8) as char, centre_block[l]);
+        }
+    }
+    eprintln!();
+
     // ---------- row-A candidates: (word, s, opener_col, merge_col, p1, p3, centre) ----------
     struct ACand {
         w: Vec<u8>,
