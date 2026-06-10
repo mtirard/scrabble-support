@@ -74,23 +74,44 @@ pub fn prepare(words: &[String], slot: &Slot, pool: &[i32; 26], blanks: i32) -> 
 ///
 /// The caller should order `cands` fail-first (most-constrained slot first) for
 /// speed; the result order matches the input order so the caller can map back.
-pub fn solve(pool: [i32; 26], blanks: i32, cands: &[Vec<Cand>]) -> Option<Vec<Vec<u8>>> {
+/// `cands` are borrowed (slices) so a caller can reuse cached candidate lists
+/// across many slot orderings without cloning.
+pub fn solve(pool: [i32; 26], blanks: i32, cands: &[&[Cand]]) -> Option<Vec<Vec<u8>>> {
+    solve_budget(pool, blanks, cands, u64::MAX)
+}
+
+/// As [`solve`], but abandons the search (returning `None`) after visiting
+/// `budget` backtrack nodes. Exhausting a non-closing pin-set can mean traversing
+/// a huge tree; a budget bounds the worst case at the cost of occasionally
+/// missing a closure that lies deep in the tree. Callers sweeping many candidate
+/// geometries use a finite budget to keep per-attempt cost predictable.
+pub fn solve_budget(pool: [i32; 26], blanks: i32, cands: &[&[Cand]], budget: u64) -> Option<Vec<Vec<u8>>> {
     let mut pool = pool;
     let mut chosen: Vec<Vec<u8>> = Vec::with_capacity(cands.len());
-    rec(&mut pool, blanks, cands, 0, &mut chosen).then_some(chosen)
+    let mut nodes = 0u64;
+    rec(&mut pool, blanks, cands, 0, &mut chosen, &mut nodes, budget).then_some(chosen)
 }
 
 fn rec(
     pool: &mut [i32; 26],
     blanks: i32,
-    cands: &[Vec<Cand>],
+    cands: &[&[Cand]],
     i: usize,
     chosen: &mut Vec<Vec<u8>>,
+    nodes: &mut u64,
+    budget: u64,
 ) -> bool {
     if i == cands.len() {
         return true;
     }
-    for cand in &cands[i] {
+    for cand in cands[i] {
+        // budget counts candidate EXAMINATIONS (each rec call scans a whole
+        // candidate list, so per-call cost is O(list len) — counting entries
+        // would not bound work).
+        if *nodes >= budget {
+            return false;
+        }
+        *nodes += 1;
         // True additional blank cost of this word against the *current* pool,
         // taking real tiles where available (pool stays clamped ≥ 0).
         let mut takes = [0u8; 26];
@@ -111,7 +132,7 @@ fn rec(
             pool[l] -= takes[l] as i32;
         }
         chosen.push(cand.word.clone());
-        if rec(pool, blanks - deficit, cands, i + 1, chosen) {
+        if rec(pool, blanks - deficit, cands, i + 1, chosen, nodes, budget) {
             return true;
         }
         chosen.pop();
@@ -176,7 +197,7 @@ mod tests {
         // COT is individually tileable (O,T ⊆ pool) so c0 has both CAT and COT,
         // but only CAT+DOG closes the pool with 0 blanks.
         assert_eq!(c0.len(), 2);
-        let sol = solve(pool, 0, &[c0, c1]).expect("closeable");
+        let sol = solve(pool, 0, &[&c0[..], &c1[..]]).expect("closeable");
         assert_eq!(sol, vec![b"CAT".to_vec(), b"DOG".to_vec()]);
     }
 
@@ -189,9 +210,9 @@ mod tests {
         let ws = words(&["CAT", "DOG"]);
         let c0 = prepare(&ws, &s0, &pool, 1);
         let c1 = prepare(&ws, &s1, &pool, 1);
-        assert!(solve(pool, 1, &[c0.clone(), c1.clone()]).is_some());
+        assert!(solve(pool, 1, &[&c0[..], &c1[..]]).is_some());
         // ...but not with zero blanks.
-        assert!(solve(pool, 0, &[c0, c1]).is_none());
+        assert!(solve(pool, 0, &[&c0[..], &c1[..]]).is_none());
     }
 
     #[test]
@@ -205,6 +226,6 @@ mod tests {
         let c1 = prepare(&ws, &s1, &pool, 0);
         // Both prefiltered lists are empty ⇒ no solution.
         assert!(c0.is_empty() && c1.is_empty());
-        assert!(solve(pool, 0, &[c0, c1]).is_none());
+        assert!(solve(pool, 0, &[&c0[..], &c1[..]]).is_none());
     }
 }
