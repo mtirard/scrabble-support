@@ -140,6 +140,41 @@ can dip below greedy) minus greedy's achieved score: an upper bound on greedy's 
 measured at **~12–15%**. Conclusion: realizability is trustworthy; achievable-score is a biased
 proxy and stays a *secondary* target.
 
+### The ×27 edge family (ADR-0007)
+
+**×27 edge**:
+An edge line (row 0/14 or col 0/14) whose *three* triple-word squares — both corners **and**
+the mid-edge — are all *newly covered by a single 15-letter play*, scoring word-multiplier
+$3\cdot3\cdot3 = $ **×27**. Requires the mid-edge TW to be free at play time (not pre-consumed
+by a perpendicular through-word), so it is *incompatible* with the four-×9 H's col-7 spine on
+that line. _Avoid_: "triple-triple" (reads as the two-TW ×9).
+
+**Spine**:
+In a ×27-edge build, the full word on the edge's *parallel centre line* (row 7 for a row-0
+×27), laid as opener + one extension — 14 new tiles, hence a single 14-letter word — that every
+**Descender** reuses as its foot. The backbone every other play hangs off. _Avoid_: "frame"
+(the four-×9 H's term; a spine is one word, a frame is four).
+
+**Descender**:
+A vertical play whose top tile lands on the **×27 edge** and whose foot *reuses* the **Spine**
+cell $(7,c)$ — necessarily an **8-letter word** (7 new + the reused foot), since the maximal-run
+rule absorbs the spine cell below. Each supplies exactly one of the edge word's eight reused
+cells. _Avoid_: "filler" (the H's safe-row horizontals; descenders are vertical and
+adjacency-bearing).
+
+**Descender pair** (a.k.a. **2×8 word-block**):
+Two *adjacent* **Descenders** whose seven shared rows (0–6) each form a valid 2-letter
+**Incidental word** — a 2×8 block of two 8-letter verticals plus seven valid bigrams, feet
+pinned to the **Spine**. The unit of the slab's incidental tax. The build *minimises* their
+count: the eight descenders are laid as **two pairs + four isolated singles** (pigeonhole forces
+$\ge 2$ adjacencies, never fewer; singles brush no neighbour and form no incidental).
+
+**Incidental word**:
+A word formed *perpendicular to a play by adjacency*, not the play's main word — the thing
+ADR-0004 deferred. The ×27 family is the first to admit them. V1 **validates** every incidental
+(each maximal run $\ge 2$ must be in CSW21) but does **not score** it (ADR-0007). _Avoid_:
+"cross-word" (ambiguous with a clean **Overlap**).
+
 ## Relationships
 
 - A **Perfect support** is the disjoint union of exactly $m$ **Plays** (a partition of its cells).
@@ -148,6 +183,11 @@ proxy and stays a *secondary* target.
 - The $D_4$ group (order 8) acts on **Supports**; the **Centre** is its only fixed point.
 - In a **Clean crossing support** the $m$ plays and their **Overlaps** form a **Crossing graph**
   with $\ge m{-}1$ edges; the **Clean crossing-tree support** is the minimal-edge ($m{-}1$, acyclic) case.
+- A **×27 edge** requires a **Spine** on its parallel centre line and eight **Descenders** reusing
+  it; the edge word reuses the eight descender tops as its eight pre-filled cells.
+- A col-7 (or mid-edge) through-word and a **×27 edge** are *mutually exclusive* on the same line —
+  both want the mid-edge TW. **At most one ×27 edge per perfect game** (two would need 16
+  descenders, exceeding the 14-play budget).
 
 ## Flagged ambiguities
 
@@ -156,3 +196,5 @@ proxy and stays a *secondary* target.
 - **Realizability boundary (out of scope):** a *Reachable support* is only an upper bound on a
   dictionary-fillable one. Dense, high-premium supports are the *least* likely to admit a valid
   crossword filling. The count is of geometric supports, never "playable games."
+- **"frame" vs "spine":** the four-×9 H has a four-word **frame** (rows 0/7/14 + col 7); the
+  ×27 family has a single-word **Spine** (row 7 only). Distinct objects — do not conflate.
