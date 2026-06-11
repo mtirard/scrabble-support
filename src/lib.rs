@@ -22,6 +22,7 @@ pub mod solve;
 pub mod topology;
 pub mod witness;
 pub mod words;
+pub mod x27;
 
 pub use bitboard::Bb;
 pub use params::Params;
