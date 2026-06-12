@@ -6,51 +6,12 @@
 //!
 //! Run:  cargo run --release --bin spike_cross [CSW21_path]
 
+use scrabble_support::board::{place_blanks, Play, TileId};
 use scrabble_support::premium::Premiums;
-use scrabble_support::topology::{Overlap, Word};
-use scrabble_support::words::{li, VALUES};
+use scrabble_support::words::{self, li, VALUES};
 use std::collections::HashSet;
 
 const CSW21: &str = "/Users/mtirard/Developer/scrabble/CSW21.txt";
-
-// English tile bag (counts), 2 blanks cover deficits.
-const BAG: [u32; 26] = [
-    9, 2, 2, 4, 12, 2, 3, 2, 9, 1, 1, 4, 2, 6, 8, 2, 1, 6, 4, 6, 4, 2, 2, 1, 2, 1,
-];
-const BLANKS: u32 = 2;
-
-/// One scored word instance: its geometry + the physical tile-id behind each
-/// position (so a blank zeroes that tile everywhere it appears).
-struct WordInst {
-    dir: char,
-    row: usize,
-    col: usize,
-    letters: Vec<u8>,
-    reused: Vec<usize>, // 0-based positions reused (face value, no premium)
-    tiles: Vec<u32>,    // physical tile id per position
-}
-
-impl WordInst {
-    fn score(&self, prem: &Premiums, blanked: &HashSet<u32>) -> u32 {
-        let overlaps: Vec<Overlap> = self
-            .reused
-            .iter()
-            .map(|&p| Overlap { index: p + 1, cross_turn: 0, cross_index: 0 })
-            .collect();
-        let word = Word {
-            direction: self.dir,
-            row: self.row,
-            col: self.col,
-            length: self.letters.len(),
-            overlaps,
-        };
-        let blanks: Vec<usize> = (0..self.letters.len())
-            .filter(|&i| blanked.contains(&self.tiles[i]))
-            .collect();
-        let s = std::str::from_utf8(&self.letters).unwrap();
-        scrabble_support::fill::word_score(prem, &word, s, &blanks)
-    }
-}
 
 fn val(b: u8) -> u32 {
     VALUES[li(b)]
@@ -70,39 +31,9 @@ fn load_words() -> std::collections::HashMap<usize, Vec<Vec<u8>>> {
     by_len
 }
 
-// ---- bag feasibility + optimal (<=2) blank placement over a tile set ----
-// tiles: (id, letter). Returns Some(blanked_ids) if coverable with <=2 blanks,
-// blanking the cheapest-by-`cost` occurrences of each deficit letter.
-fn place_blanks(tiles: &[(u32, u8)], cost: &dyn Fn(u32) -> u32) -> Option<HashSet<u32>> {
-    let mut by_letter: [Vec<u32>; 26] = Default::default();
-    for &(id, b) in tiles {
-        by_letter[li(b)].push(id);
-    }
-    let mut blanked = HashSet::new();
-    let mut need = 0u32;
-    for l in 0..26 {
-        let demand = by_letter[l].len() as u32;
-        if demand > BAG[l] {
-            let deficit = demand - BAG[l];
-            need += deficit;
-            // blank the `deficit` lowest-cost occurrences of this letter
-            let mut ids = by_letter[l].clone();
-            ids.sort_by_key(|&id| cost(id));
-            for &id in ids.iter().take(deficit as usize) {
-                blanked.insert(id);
-            }
-        }
-    }
-    if need <= BLANKS {
-        Some(blanked)
-    } else {
-        None
-    }
-}
-
 // finish word (15 letters) on a line, interior block [s,s+7] reused.
-fn finish_inst(w: &[u8], s: usize, dir: char, tiles: Vec<u32>) -> WordInst {
-    WordInst {
+fn finish_inst(w: &[u8], s: usize, dir: char, tiles: Vec<TileId>) -> Play {
+    Play {
         dir,
         row: if dir == 'H' { 7 } else { 0 },
         col: if dir == 'H' { 0 } else { 7 },
@@ -188,7 +119,7 @@ fn main() {
                 if !w7.contains(op) {
                     continue;
                 }
-                let p3 = finish_inst(w, s, 'H', row_tiles.clone()).score(&prem, &HashSet::new()) + 50;
+                let p3 = finish_inst(w, s, 'H', row_tiles.clone()).word_score(&prem, &HashSet::new()) + 50;
                 best_p3 = best_p3.max(p3);
                 a_by_centre.entry(w[7]).or_default().push(ACand {
                     w: w.clone(),
@@ -217,7 +148,7 @@ fn main() {
             if !w8.contains(&w[s..s + 8]) {
                 continue;
             }
-            let p5 = finish_inst(w, s, 'V', col_tiles.clone()).score(&prem, &HashSet::new()) + 50;
+            let p5 = finish_inst(w, s, 'V', col_tiles.clone()).word_score(&prem, &HashSet::new()) + 50;
             best_p5 = best_p5.max(p5);
             b_by_centre.entry(w[7]).or_default().push(BCand {
                 w: w.clone(),
@@ -267,9 +198,9 @@ fn main() {
                     };
                     val(b_) * lev
                 };
-                let Some(blanked) = place_blanks(&tiles, &cost) else { continue };
+                let Some(blanked) = place_blanks(&tiles, words::BLANKS, &cost) else { continue };
                 // exact recompute of P1,P3,P4,P5 with these blanks
-                let p1 = WordInst {
+                let p1 = Play {
                     dir: 'H',
                     row: 7,
                     col: a.opener_col,
@@ -277,11 +208,11 @@ fn main() {
                     reused: vec![],
                     tiles: (a.opener_col..a.opener_col + 7).map(|c| c as u32).collect(),
                 }
-                .score(&prem, &blanked)
+                .word_score(&prem, &blanked)
                     + 50;
-                let p3 = finish_inst(&a.w, a.s, 'H', row_tiles.clone()).score(&prem, &blanked) + 50;
+                let p3 = finish_inst(&a.w, a.s, 'H', row_tiles.clone()).word_score(&prem, &blanked) + 50;
                 let cp = 7 - b.s;
-                let p4 = WordInst {
+                let p4 = Play {
                     dir: 'V',
                     row: b.s,
                     col: 7,
@@ -289,9 +220,9 @@ fn main() {
                     reused: vec![cp],
                     tiles: (b.s..b.s + 8).map(col_tile).collect(),
                 }
-                .score(&prem, &blanked)
+                .word_score(&prem, &blanked)
                     + 50;
-                let p5 = finish_inst(&b.w, b.s, 'V', col_tiles.clone()).score(&prem, &blanked) + 50;
+                let p5 = finish_inst(&b.w, b.s, 'V', col_tiles.clone()).word_score(&prem, &blanked) + 50;
                 let total = p1 + p3 + p4 + p5;
                 if best.as_ref().map_or(true, |(bt, ..)| total > *bt) {
                     best = Some((total, a, b, blanked));
@@ -320,7 +251,7 @@ fn main() {
     }
     // helpers to recompute A/B plays under a blank set (for global merge objective)
     let score_a_b = |blanked: &HashSet<u32>| -> (u32, u32, u32, u32) {
-        let p1 = WordInst {
+        let p1 = Play {
             dir: 'H',
             row: 7,
             col: a.opener_col,
@@ -328,11 +259,11 @@ fn main() {
             reused: vec![],
             tiles: (a.opener_col..a.opener_col + 7).map(|c| c as u32).collect(),
         }
-        .score(&prem, blanked)
+        .word_score(&prem, blanked)
             + 50;
-        let p3 = finish_inst(&a.w, a.s, 'H', row_tiles.clone()).score(&prem, blanked) + 50;
+        let p3 = finish_inst(&a.w, a.s, 'H', row_tiles.clone()).word_score(&prem, blanked) + 50;
         let cp = 7 - b.s;
-        let p4 = WordInst {
+        let p4 = Play {
             dir: 'V',
             row: b.s,
             col: 7,
@@ -340,9 +271,9 @@ fn main() {
             reused: vec![cp],
             tiles: (b.s..b.s + 8).map(col_tile).collect(),
         }
-        .score(&prem, blanked)
+        .word_score(&prem, blanked)
             + 50;
-        let p5 = finish_inst(&b.w, b.s, 'V', col_tiles.clone()).score(&prem, blanked) + 50;
+        let p5 = finish_inst(&b.w, b.s, 'V', col_tiles.clone()).word_score(&prem, blanked) + 50;
         (p1, p3, p4, p5)
     };
 
@@ -379,7 +310,7 @@ fn main() {
                     0
                 }
             };
-            let Some(blanked) = place_blanks(&tiles, &cost) else { continue };
+            let Some(blanked) = place_blanks(&tiles, words::BLANKS, &cost) else { continue };
             // vertical word tile ids: row-7 cell = merge tile (id=mc), others 200+
             let mut vtiles = vec![0u32; 7];
             let mut t = 200u32;
@@ -392,7 +323,7 @@ fn main() {
                     x
                 };
             }
-            let vinst = WordInst {
+            let vinst = Play {
                 dir: 'V',
                 row: rows0,
                 col: mc,
@@ -402,7 +333,7 @@ fn main() {
             };
             let s = a.s;
             let block_positions: Vec<usize> = (0..8).filter(|&p| s + p != mc).collect();
-            let ext = WordInst {
+            let ext = Play {
                 dir: 'H',
                 row: 7,
                 col: s,
@@ -410,7 +341,7 @@ fn main() {
                 reused: block_positions,
                 tiles: (s..s + 8).map(|c| c as u32).collect(),
             };
-            let p2 = vinst.score(&prem, &blanked) + ext.score(&prem, &blanked) + 50;
+            let p2 = vinst.word_score(&prem, &blanked) + ext.word_score(&prem, &blanked) + 50;
             let (p1, p3, p4, p5) = score_a_b(&blanked);
             let total = p1 + p2 + p3 + p4 + p5;
             if best_merge.as_ref().map_or(true, |(bt, ..)| total > *bt) {
@@ -435,7 +366,7 @@ fn main() {
             x
         };
     }
-    let p2 = WordInst {
+    let p2 = Play {
         dir: 'V',
         row: rows0,
         col: mc,
@@ -443,10 +374,10 @@ fn main() {
         reused: vec![],
         tiles: vtiles,
     }
-    .score(&prem, &blanked)
+    .word_score(&prem, &blanked)
         + {
             let bp: Vec<usize> = (0..8).filter(|&p| a.s + p != mc).collect();
-            WordInst {
+            Play {
                 dir: 'H',
                 row: 7,
                 col: a.s,
@@ -454,12 +385,12 @@ fn main() {
                 reused: bp,
                 tiles: (a.s..a.s + 8).map(|c| c as u32).collect(),
             }
-            .score(&prem, &blanked)
+            .word_score(&prem, &blanked)
         }
         + 50;
 
     // recompute every play with the FINAL 35-tile blank set, for a consistent report
-    let p1 = WordInst {
+    let p1 = Play {
         dir: 'H',
         row: 7,
         col: a.opener_col,
@@ -467,11 +398,11 @@ fn main() {
         reused: vec![],
         tiles: (a.opener_col..a.opener_col + 7).map(|c| c as u32).collect(),
     }
-    .score(&prem, &blanked)
+    .word_score(&prem, &blanked)
         + 50;
-    let p3 = finish_inst(&a.w, a.s, 'H', row_tiles.clone()).score(&prem, &blanked) + 50;
+    let p3 = finish_inst(&a.w, a.s, 'H', row_tiles.clone()).word_score(&prem, &blanked) + 50;
     let cp = 7 - b.s;
-    let p4 = WordInst {
+    let p4 = Play {
         dir: 'V',
         row: b.s,
         col: 7,
@@ -479,9 +410,9 @@ fn main() {
         reused: vec![cp],
         tiles: (b.s..b.s + 8).map(col_tile).collect(),
     }
-    .score(&prem, &blanked)
+    .word_score(&prem, &blanked)
         + 50;
-    let p5 = finish_inst(&b.w, b.s, 'V', col_tiles.clone()).score(&prem, &blanked) + 50;
+    let p5 = finish_inst(&b.w, b.s, 'V', col_tiles.clone()).word_score(&prem, &blanked) + 50;
 
     let blanked_letters: Vec<String> = {
         let mut v: Vec<String> = blanked
