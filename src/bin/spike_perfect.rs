@@ -19,9 +19,9 @@
 //!
 //! Run:  cargo run --release --bin spike_perfect [CSW21_path]
 
+use scrabble_support::board::Play;
 use scrabble_support::fill_closure::{self, Cand};
 use scrabble_support::premium::Premiums;
-use scrabble_support::topology::{Overlap, Word};
 use scrabble_support::words::{li, BAG};
 use std::collections::{HashMap, HashSet};
 
@@ -69,36 +69,6 @@ fn d_id(c: usize) -> u32 {
         114
     } else {
         300 + c as u32
-    }
-}
-
-struct WordInst {
-    dir: char,
-    row: usize,
-    col: usize,
-    letters: Vec<u8>,
-    reused: Vec<usize>,
-    tiles: Vec<u32>,
-}
-impl WordInst {
-    fn score(&self, prem: &Premiums, blanked: &HashSet<u32>) -> u32 {
-        let overlaps: Vec<Overlap> = self
-            .reused
-            .iter()
-            .map(|&p| Overlap { index: p + 1, cross_turn: 0, cross_index: 0 })
-            .collect();
-        let word = Word {
-            direction: self.dir,
-            row: self.row,
-            col: self.col,
-            length: self.letters.len(),
-            overlaps,
-        };
-        let blanks: Vec<usize> = (0..self.letters.len())
-            .filter(|&i| blanked.contains(&self.tiles[i]))
-            .collect();
-        let s = std::str::from_utf8(&self.letters).unwrap();
-        scrabble_support::fill::word_score(prem, &word, s, &blanks)
     }
 }
 
@@ -342,7 +312,7 @@ fn main() {
     let a_tiles: Vec<u32> = (0..15).map(a_id).collect();
     let c_ids: Vec<u32> = (0..15).map(c_id).collect();
     let no_blank = HashSet::new();
-    let finish = |dir, row, col, w: &[u8], s: usize, tiles: Vec<u32>| WordInst {
+    let finish = |dir, row, col, w: &[u8], s: usize, tiles: Vec<u32>| Play {
         dir,
         row,
         col,
@@ -367,8 +337,8 @@ fn main() {
             continue;
         }
         for &s in &block_s {
-            let x9 = finish('H', 0, 0, w, s, c_ids.clone()).score(&prem, &no_blank) + 50;
-            let col_build = WordInst {
+            let x9 = finish('H', 0, 0, w, s, c_ids.clone()).word_score(&prem, &no_blank) + 50;
+            let col_build = Play {
                 dir: 'V',
                 row: s,
                 col: 7,
@@ -376,9 +346,9 @@ fn main() {
                 reused: vec![7 - s],
                 tiles: (s..s + 8).map(b_id).collect(),
             }
-            .score(&prem, &no_blank)
+            .word_score(&prem, &no_blank)
                 + 50;
-            let edge_build = WordInst {
+            let edge_build = Play {
                 dir: 'H',
                 row: 0,
                 col: s,
@@ -386,7 +356,7 @@ fn main() {
                 reused: vec![7 - s],
                 tiles: (s..s + 8).map(c_id).collect(),
             }
-            .score(&prem, &no_blank)
+            .word_score(&prem, &no_blank)
                 + 50;
             let bc = BlockCand { w: w.clone(), s, x9, col_build, edge_build };
             block_by_centre.entry(w[7]).or_default().push(bc.clone());
@@ -395,7 +365,7 @@ fn main() {
                 if !w7set.contains(op) || matches!(mcol, 6 | 7 | 8) {
                     continue;
                 }
-                let p1 = WordInst {
+                let p1 = Play {
                     dir: 'H',
                     row: 7,
                     col: opcol,
@@ -403,9 +373,9 @@ fn main() {
                     reused: vec![],
                     tiles: (opcol..opcol + 7).map(a_id).collect(),
                 }
-                .score(&prem, &no_blank)
+                .word_score(&prem, &no_blank)
                     + 50;
-                let p3 = finish('H', 7, 0, w, s, a_tiles.clone()).score(&prem, &no_blank) + 50;
+                let p3 = finish('H', 7, 0, w, s, a_tiles.clone()).word_score(&prem, &no_blank) + 50;
                 a_by_centre.entry(w[7]).or_default().push(ACand {
                     w: w.clone(),
                     s,
@@ -763,7 +733,7 @@ fn realise(
     let col_tiles: Vec<u32> = (0..15).map(b_id).collect();
     let c_ids: Vec<u32> = (0..15).map(c_id).collect();
     let d_ids: Vec<u32> = (0..15).map(d_id).collect();
-    let finish = |dir, row, col, w: &[u8], s: usize, tiles: Vec<u32>| WordInst {
+    let finish = |dir, row, col, w: &[u8], s: usize, tiles: Vec<u32>| Play {
         dir,
         row,
         col,
@@ -771,7 +741,7 @@ fn realise(
         reused: (s..=s + 7).collect(),
         tiles,
     };
-    let p1 = WordInst {
+    let p1 = Play {
         dir: 'H',
         row: 7,
         col: a.opener_col,
@@ -779,7 +749,7 @@ fn realise(
         reused: vec![],
         tiles: (a.opener_col..a.opener_col + 7).map(a_id).collect(),
     }
-    .score(prem, &blanked)
+    .word_score(prem, &blanked)
         + 50;
     let mut vtiles = vec![0u32; 7];
     {
@@ -793,9 +763,9 @@ fn realise(
             }
         }
     }
-    let vinst = WordInst { dir: 'V', row: top, col: merge_col, letters: merge.clone(), reused: vec![], tiles: vtiles };
+    let vinst = Play { dir: 'V', row: top, col: merge_col, letters: merge.clone(), reused: vec![], tiles: vtiles };
     let block_positions: Vec<usize> = (0..8).filter(|&p| a.s + p != merge_col).collect();
-    let ext = WordInst {
+    let ext = Play {
         dir: 'H',
         row: 7,
         col: a.s,
@@ -803,9 +773,9 @@ fn realise(
         reused: block_positions,
         tiles: (a.s..a.s + 8).map(a_id).collect(),
     };
-    let p2 = vinst.score(prem, &blanked) + ext.score(prem, &blanked) + 50;
-    let p3 = finish('H', 7, 0, aw, a.s, a_tiles).score(prem, &blanked) + 50;
-    let p4 = WordInst {
+    let p2 = vinst.word_score(prem, &blanked) + ext.word_score(prem, &blanked) + 50;
+    let p3 = finish('H', 7, 0, aw, a.s, a_tiles).word_score(prem, &blanked) + 50;
+    let p4 = Play {
         dir: 'V',
         row: b.s,
         col: 7,
@@ -813,10 +783,10 @@ fn realise(
         reused: vec![7 - b.s],
         tiles: (b.s..b.s + 8).map(b_id).collect(),
     }
-    .score(prem, &blanked)
+    .word_score(prem, &blanked)
         + 50;
-    let p5 = finish('V', 0, 7, bw, b.s, col_tiles).score(prem, &blanked) + 50;
-    let p6 = WordInst {
+    let p5 = finish('V', 0, 7, bw, b.s, col_tiles).word_score(prem, &blanked) + 50;
+    let p6 = Play {
         dir: 'H',
         row: 0,
         col: c.s,
@@ -824,10 +794,10 @@ fn realise(
         reused: vec![7 - c.s],
         tiles: (c.s..c.s + 8).map(c_id).collect(),
     }
-    .score(prem, &blanked)
+    .word_score(prem, &blanked)
         + 50;
-    let p7 = finish('H', 0, 0, cw, c.s, c_ids).score(prem, &blanked) + 50;
-    let p8 = WordInst {
+    let p7 = finish('H', 0, 0, cw, c.s, c_ids).word_score(prem, &blanked) + 50;
+    let p8 = Play {
         dir: 'H',
         row: 14,
         col: d.s,
@@ -835,9 +805,9 @@ fn realise(
         reused: vec![7 - d.s],
         tiles: (d.s..d.s + 8).map(d_id).collect(),
     }
-    .score(prem, &blanked)
+    .word_score(prem, &blanked)
         + 50;
-    let p9 = finish('H', 14, 0, dw, d.s, d_ids).score(prem, &blanked) + 50;
+    let p9 = finish('H', 14, 0, dw, d.s, d_ids).word_score(prem, &blanked) + 50;
 
     let mut scores = [0u32; 14];
     scores[..9].copy_from_slice(&[p1, p2, p3, p4, p5, p6, p7, p8, p9]);
@@ -856,7 +826,7 @@ fn realise(
                 fsid2 += 1;
             }
         }
-        scores[9 + i] = WordInst {
+        scores[9 + i] = Play {
             dir: 'H',
             row: r,
             col: lo,
@@ -864,7 +834,7 @@ fn realise(
             reused: vec![pp],
             tiles,
         }
-        .score(prem, &blanked)
+        .word_score(prem, &blanked)
             + 50;
     }
     let total = scores.iter().sum();

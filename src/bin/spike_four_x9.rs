@@ -18,18 +18,12 @@
 //!
 //! Run:  cargo run --release --bin spike_four_x9 [CSW21_path]
 
+use scrabble_support::board::{place_blanks, Play, TileId};
 use scrabble_support::premium::Premiums;
-use scrabble_support::topology::{Overlap, Word};
-use scrabble_support::words::{li, VALUES};
+use scrabble_support::words::{self, li, VALUES};
 use std::collections::HashSet;
 
 const CSW21: &str = "/Users/mtirard/Developer/scrabble/CSW21.txt";
-
-// English tile bag (counts); blanks cover deficits, ≤2 total.
-const BAG: [u32; 26] = [
-    9, 2, 2, 4, 12, 2, 3, 2, 9, 1, 1, 4, 2, 6, 8, 2, 1, 6, 4, 6, 4, 2, 2, 1, 2, 1,
-];
-const BLANKS: u32 = 2;
 
 // ---- tile-id scheme (a blank zeroes a tile everywhere it appears) ----
 // A row7  col c -> c            (centre is id 7)
@@ -62,39 +56,6 @@ fn d_id(c: usize) -> u32 {
     }
 }
 
-/// One scored word instance: geometry + the physical tile-id behind each
-/// position (so a blank zeroes that tile everywhere it appears).
-struct WordInst {
-    dir: char,
-    row: usize,
-    col: usize,
-    letters: Vec<u8>,
-    reused: Vec<usize>, // 0-based positions reused (face value, no premium)
-    tiles: Vec<u32>,    // physical tile id per position
-}
-
-impl WordInst {
-    fn score(&self, prem: &Premiums, blanked: &HashSet<u32>) -> u32 {
-        let overlaps: Vec<Overlap> = self
-            .reused
-            .iter()
-            .map(|&p| Overlap { index: p + 1, cross_turn: 0, cross_index: 0 })
-            .collect();
-        let word = Word {
-            direction: self.dir,
-            row: self.row,
-            col: self.col,
-            length: self.letters.len(),
-            overlaps,
-        };
-        let blanks: Vec<usize> = (0..self.letters.len())
-            .filter(|&i| blanked.contains(&self.tiles[i]))
-            .collect();
-        let s = std::str::from_utf8(&self.letters).unwrap();
-        scrabble_support::fill::word_score(prem, &word, s, &blanks)
-    }
-}
-
 fn val(b: u8) -> u32 {
     VALUES[li(b)]
 }
@@ -113,33 +74,9 @@ fn load_words() -> std::collections::HashMap<usize, Vec<Vec<u8>>> {
     by_len
 }
 
-/// Optimal (≤2) blank placement over a tile set. `tiles`: (id, letter), each id
-/// once. Blanks the cheapest-by-`cost` occurrences of each deficit letter.
-fn place_blanks(tiles: &[(u32, u8)], cost: &dyn Fn(u32) -> u32) -> Option<HashSet<u32>> {
-    let mut by_letter: [Vec<u32>; 26] = Default::default();
-    for &(id, b) in tiles {
-        by_letter[li(b)].push(id);
-    }
-    let mut blanked = HashSet::new();
-    let mut need = 0u32;
-    for l in 0..26 {
-        let demand = by_letter[l].len() as u32;
-        if demand > BAG[l] {
-            let deficit = demand - BAG[l];
-            need += deficit;
-            let mut ids = by_letter[l].clone();
-            ids.sort_by_key(|&id| cost(id));
-            for &id in ids.iter().take(deficit as usize) {
-                blanked.insert(id);
-            }
-        }
-    }
-    (need <= BLANKS).then_some(blanked)
-}
-
 /// 15-letter ×9 finish on a line: interior block [s,s+7] reused, ends new.
-fn finish(dir: char, row: usize, col: usize, w: &[u8], s: usize, tiles: Vec<u32>) -> WordInst {
-    WordInst { dir, row, col, letters: w.to_vec(), reused: (s..=s + 7).collect(), tiles }
+fn finish(dir: char, row: usize, col: usize, w: &[u8], s: usize, tiles: Vec<TileId>) -> Play {
+    Play { dir, row, col, letters: w.to_vec(), reused: (s..=s + 7).collect(), tiles }
 }
 
 fn main() {
@@ -192,7 +129,7 @@ fn main() {
         // block-capable: use the row-0 finish (any line; premiums identical) to rank.
         for &s in &block_s {
             let c_ids: Vec<u32> = (0..15).map(c_id).collect();
-            let x9 = finish('H', 0, 0, w, s, c_ids).score(&prem, &HashSet::new()) + 50;
+            let x9 = finish('H', 0, 0, w, s, c_ids).word_score(&prem, &HashSet::new()) + 50;
             let bc = BlockCand { w: w.clone(), s, x9 };
             block_by_centre.entry(w[7]).or_default().push(bc.clone());
             block_all.push(bc);
@@ -209,7 +146,7 @@ fn main() {
                 if matches!(mcol, 6 | 7 | 8) {
                     continue; // scaffold at merge_col would touch col 7
                 }
-                let p3 = finish('H', 7, 0, w, s, a_tiles.clone()).score(&prem, &HashSet::new()) + 50;
+                let p3 = finish('H', 7, 0, w, s, a_tiles.clone()).word_score(&prem, &HashSet::new()) + 50;
                 a_by_centre.entry(w[7]).or_default().push(ACand {
                     w: w.clone(),
                     s,
@@ -269,7 +206,7 @@ fn main() {
     // core score of a fixed (a,b,c,d) under a given blank set (P2 merge excluded).
     let core_plays = |a: &ACand, b: &BlockCand, c: &BlockCand, d: &BlockCand, bl: &HashSet<u32>| -> u32 {
         // P1 opener (row 7)
-        let p1 = WordInst {
+        let p1 = Play {
             dir: 'H',
             row: 7,
             col: a.opener_col,
@@ -277,13 +214,13 @@ fn main() {
             reused: vec![],
             tiles: (a.opener_col..a.opener_col + 7).map(|c| a_id(c)).collect(),
         }
-        .score(&prem, bl)
+        .word_score(&prem, bl)
             + 50;
         // P3 row-7 ×9
-        let p3 = finish('H', 7, 0, &a.w, a.s, a_tiles.clone()).score(&prem, bl) + 50;
+        let p3 = finish('H', 7, 0, &a.w, a.s, a_tiles.clone()).word_score(&prem, bl) + 50;
         // P4 col-7 build (8-block, centre reused)
         let cp = 7 - b.s;
-        let p4 = WordInst {
+        let p4 = Play {
             dir: 'V',
             row: b.s,
             col: 7,
@@ -291,13 +228,13 @@ fn main() {
             reused: vec![cp],
             tiles: (b.s..b.s + 8).map(b_id).collect(),
         }
-        .score(&prem, bl)
+        .word_score(&prem, bl)
             + 50;
         // P5 col-7 ×9
-        let p5 = finish('V', 0, 7, &b.w, b.s, col_tiles.clone()).score(&prem, bl) + 50;
+        let p5 = finish('V', 0, 7, &b.w, b.s, col_tiles.clone()).word_score(&prem, bl) + 50;
         // P6 row-0 build (8-block, (0,7) reused)
         let c_ids: Vec<u32> = (0..15).map(c_id).collect();
-        let p6 = WordInst {
+        let p6 = Play {
             dir: 'H',
             row: 0,
             col: c.s,
@@ -305,13 +242,13 @@ fn main() {
             reused: vec![7 - c.s],
             tiles: (c.s..c.s + 8).map(c_id).collect(),
         }
-        .score(&prem, bl)
+        .word_score(&prem, bl)
             + 50;
         // P7 row-0 ×9
-        let p7 = finish('H', 0, 0, &c.w, c.s, c_ids).score(&prem, bl) + 50;
+        let p7 = finish('H', 0, 0, &c.w, c.s, c_ids).word_score(&prem, bl) + 50;
         // P8 row-14 build (8-block, (14,7) reused)
         let d_ids: Vec<u32> = (0..15).map(d_id).collect();
-        let p8 = WordInst {
+        let p8 = Play {
             dir: 'H',
             row: 14,
             col: d.s,
@@ -319,10 +256,10 @@ fn main() {
             reused: vec![7 - d.s],
             tiles: (d.s..d.s + 8).map(d_id).collect(),
         }
-        .score(&prem, bl)
+        .word_score(&prem, bl)
             + 50;
         // P9 row-14 ×9
-        let p9 = finish('H', 14, 0, &d.w, d.s, d_ids).score(&prem, bl) + 50;
+        let p9 = finish('H', 14, 0, &d.w, d.s, d_ids).word_score(&prem, bl) + 50;
         p1 + p3 + p4 + p5 + p6 + p7 + p8 + p9
     };
 
@@ -386,7 +323,7 @@ fn main() {
                 for d in dv {
                     let tiles = core_tiles(a, b, c, d);
                     let cost = core_cost(a, b, c, d);
-                    let Some(bl) = place_blanks(&tiles, &cost) else { continue };
+                    let Some(bl) = place_blanks(&tiles, words::BLANKS, &cost) else { continue };
                     let core = core_plays(a, b, c, d, &bl);
                     if top.len() < KEEP {
                         top.push(Combo {
@@ -472,10 +409,10 @@ fn main() {
                         cc(id)
                     }
                 };
-                let Some(bl) = place_blanks(&tiles, &cost) else { continue };
+                let Some(bl) = place_blanks(&tiles, words::BLANKS, &cost) else { continue };
 
                 // P2 = vertical merge word + completed 8-block (ext), +50.
-                let vinst = WordInst {
+                let vinst = Play {
                     dir: 'V',
                     row: top_row,
                     col: mc,
@@ -484,7 +421,7 @@ fn main() {
                     tiles: vtiles.clone(),
                 };
                 let block_positions: Vec<usize> = (0..8).filter(|&p| a.s + p != mc).collect();
-                let ext = WordInst {
+                let ext = Play {
                     dir: 'H',
                     row: 7,
                     col: a.s,
@@ -492,7 +429,7 @@ fn main() {
                     reused: block_positions,
                     tiles: (a.s..a.s + 8).map(a_id).collect(),
                 };
-                let p2 = vinst.score(&prem, &bl) + ext.score(&prem, &bl) + 50;
+                let p2 = vinst.word_score(&prem, &bl) + ext.word_score(&prem, &bl) + 50;
                 let core = core_plays(a, b, c, d, &bl);
                 let total = core + p2;
                 let better = best_final.as_ref().map_or(true, |f| {
@@ -500,7 +437,7 @@ fn main() {
                 });
                 if better {
                     // recompute the nine plays individually for the report
-                    let p1 = WordInst {
+                    let p1 = Play {
                         dir: 'H',
                         row: 7,
                         col: a.opener_col,
@@ -508,11 +445,11 @@ fn main() {
                         reused: vec![],
                         tiles: (a.opener_col..a.opener_col + 7).map(a_id).collect(),
                     }
-                    .score(&prem, &bl)
+                    .word_score(&prem, &bl)
                         + 50;
-                    let p3 = finish('H', 7, 0, &a.w, a.s, a_tiles.clone()).score(&prem, &bl) + 50;
+                    let p3 = finish('H', 7, 0, &a.w, a.s, a_tiles.clone()).word_score(&prem, &bl) + 50;
                     let cp = 7 - b.s;
-                    let p4 = WordInst {
+                    let p4 = Play {
                         dir: 'V',
                         row: b.s,
                         col: 7,
@@ -520,11 +457,11 @@ fn main() {
                         reused: vec![cp],
                         tiles: (b.s..b.s + 8).map(b_id).collect(),
                     }
-                    .score(&prem, &bl)
+                    .word_score(&prem, &bl)
                         + 50;
-                    let p5 = finish('V', 0, 7, &b.w, b.s, col_tiles.clone()).score(&prem, &bl) + 50;
+                    let p5 = finish('V', 0, 7, &b.w, b.s, col_tiles.clone()).word_score(&prem, &bl) + 50;
                     let c_ids: Vec<u32> = (0..15).map(c_id).collect();
-                    let p6 = WordInst {
+                    let p6 = Play {
                         dir: 'H',
                         row: 0,
                         col: c.s,
@@ -532,11 +469,11 @@ fn main() {
                         reused: vec![7 - c.s],
                         tiles: (c.s..c.s + 8).map(c_id).collect(),
                     }
-                    .score(&prem, &bl)
+                    .word_score(&prem, &bl)
                         + 50;
-                    let p7 = finish('H', 0, 0, &c.w, c.s, c_ids).score(&prem, &bl) + 50;
+                    let p7 = finish('H', 0, 0, &c.w, c.s, c_ids).word_score(&prem, &bl) + 50;
                     let d_ids: Vec<u32> = (0..15).map(d_id).collect();
-                    let p8 = WordInst {
+                    let p8 = Play {
                         dir: 'H',
                         row: 14,
                         col: d.s,
@@ -544,9 +481,9 @@ fn main() {
                         reused: vec![7 - d.s],
                         tiles: (d.s..d.s + 8).map(d_id).collect(),
                     }
-                    .score(&prem, &bl)
+                    .word_score(&prem, &bl)
                         + 50;
-                    let p9 = finish('H', 14, 0, &d.w, d.s, d_ids).score(&prem, &bl) + 50;
+                    let p9 = finish('H', 14, 0, &d.w, d.s, d_ids).word_score(&prem, &bl) + 50;
                     debug_assert_eq!(p1 + p3 + p4 + p5 + p6 + p7 + p8 + p9, core);
                     best_final = Some(Final {
                         combo: combo.clone(),
