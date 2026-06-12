@@ -3,6 +3,7 @@
 //! cell occupancy and placement legality matter. See CONTEXT.md and the spec.
 
 pub mod bitboard;
+pub mod board;
 pub mod calibrate;
 pub mod canon;
 pub mod engine_a;
