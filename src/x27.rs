@@ -97,6 +97,70 @@ impl Slab {
             .collect()
     }
 
+    /// Every 2×8 block with all four corners fixed — tops `(t0, t1)`, feet
+    /// `(f0, f1)` — and interior rows 1..=6 all valid **Incidental words**. Unlike
+    /// [`Self::blocks_for_top`] this does NOT dedupe: each distinct interior is a
+    /// distinct 14-tile multiset, and that variety is the pair's bag-balancing
+    /// freedom during closure. `budget` bounds the DFS-node count.
+    pub fn blocks_for_corners(&self, t0: u8, t1: u8, f0: u8, f1: u8, budget: u64) -> Vec<Block> {
+        let ls: Vec<Vec<u8>> = self.by_first[li(t0)].iter().filter(|w| w[7] == f0).cloned().collect();
+        let rs: Vec<Vec<u8>> = self.by_first[li(t1)].iter().filter(|w| w[7] == f1).cloned().collect();
+        let lidx: Vec<usize> = (0..ls.len()).collect();
+        let ridx: Vec<usize> = (0..rs.len()).collect();
+        let mut out = Vec::new();
+        let mut nodes = 0u64;
+        self.collect(1, &lidx, &ridx, &ls, &rs, &mut out, &mut nodes, budget);
+        out.into_iter()
+            .map(|(l, r)| Block { foot_left: f0, foot_right: f1, left: ls[l].clone(), right: rs[r].clone() })
+            .collect()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn collect(
+        &self,
+        row: usize,
+        lset: &[usize],
+        rset: &[usize],
+        ls: &[Vec<u8>],
+        rs: &[Vec<u8>],
+        out: &mut Vec<(usize, usize)>,
+        nodes: &mut u64,
+        budget: u64,
+    ) {
+        if lset.is_empty() || rset.is_empty() {
+            return;
+        }
+        if row == 7 {
+            // Corners + interior fixed ⇒ each surviving word is fully determined;
+            // record every (left, right) pairing.
+            for &l in lset {
+                for &r in rset {
+                    out.push((l, r));
+                }
+            }
+            return;
+        }
+        let mut lby: HashMap<u8, Vec<usize>> = HashMap::new();
+        for &l in lset {
+            lby.entry(ls[l][row]).or_default().push(l);
+        }
+        let mut rby: HashMap<u8, Vec<usize>> = HashMap::new();
+        for &r in rset {
+            rby.entry(rs[r][row]).or_default().push(r);
+        }
+        for (&x, lsub) in &lby {
+            for (&y, rsub) in &rby {
+                if *nodes >= budget {
+                    return;
+                }
+                if self.bigrams.ok(x, y) {
+                    *nodes += 1;
+                    self.collect(row + 1, lsub, rsub, ls, rs, out, nodes, budget);
+                }
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn dfs(
         &self,
@@ -264,6 +328,41 @@ mod tests {
         let pr = blocks.iter().find(|b| (b.foot_left, b.foot_right) == (b'P', b'R')).unwrap();
         assert_eq!(pr.left, w("XAAAAAAP"));
         assert_eq!(pr.right, w("YAAAAAAR"));
+    }
+
+    /// For closure we fix all four corners and want EVERY interior-varying block
+    /// (each is a distinct 14-tile multiset = the pair's bag-balancing freedom).
+    fn toy_slab_multi() -> Slab {
+        let bigrams = Bigrams::from_words(&["AA", "BB"]);
+        // Same corners (X..P left, Y..R right) reachable by two distinct, pure
+        // interiors; mixed A/B interiors are bigram-illegal so never pair.
+        let words8 = vec![
+            w("XAAAAAAP"),
+            w("YAAAAAAR"),
+            w("XBBBBBBP"),
+            w("YBBBBBBR"),
+        ];
+        Slab::new(&words8, bigrams)
+    }
+
+    #[test]
+    fn blocks_for_corners_enumerates_all_interiors() {
+        let slab = toy_slab_multi();
+        // corners (X,Y) tops, (P,R) feet: both the all-A and all-B interiors pair.
+        let mut blocks = slab.blocks_for_corners(b'X', b'Y', b'P', b'R', 1_000_000);
+        blocks.sort_by(|a, b| a.left.cmp(&b.left));
+        assert_eq!(blocks.len(), 2, "two interior fillings reach these corners");
+        assert_eq!(blocks[0].left, w("XAAAAAAP"));
+        assert_eq!(blocks[0].right, w("YAAAAAAR"));
+        assert_eq!(blocks[1].left, w("XBBBBBBP"));
+        assert_eq!(blocks[1].right, w("YBBBBBBR"));
+    }
+
+    #[test]
+    fn blocks_for_corners_rejects_incompatible_interiors() {
+        let slab = toy_slab_multi();
+        // X..P pairs only with an all-A or all-B right word; foot S does not exist.
+        assert!(slab.blocks_for_corners(b'X', b'Y', b'P', b'S', 1_000_000).is_empty());
     }
 
     fn put(grid: &mut [[u8; 15]; 15], dir: char, r: usize, c: usize, s: &str) {
