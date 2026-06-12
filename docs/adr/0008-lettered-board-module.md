@@ -1,8 +1,28 @@
 ---
-status: proposed
+status: accepted
 ---
 
 # A shared `board` module: a deep board-mechanics layer for the construction spikes
+
+> **Implemented.** `src/board.rs` landed with 14 boundary tests; all 5 spikes
+> migrated in the order below. Acceptance was each spike's **stdout** score/board
+> (byte-identical to pre-refactor HEAD). Notes from the implementation:
+>
+> - The boardless `Play` keeps the spikes' hand-built tile-id schemes in the hot
+>   loop (cross / four_x9 / perfect): those schemes fix the deterministic blank
+>   tie-break (equal-cost same-letter tiles resolved by `tiles`-vector order),
+>   so they were preserved rather than replaced by `Board` auto-ids — exactly the
+>   "keep `Play` boardless so the hot loop doesn't regress" watch item. `Board`'s
+>   auto-ids are used for the ×27 family's assembly/validation/render, where they
+>   are the big deletion.
+> - `Board` is backed by a 15×15 grid (`n ≤ 15`) so it can reuse `x27::maximal_runs`
+>   directly. A small `letter_at` accessor (mirror of `id_at`) was added for the
+>   ×27 scorers to read letters back through the board.
+> - Step 5 (`WordList`) drops 11 unplaceable words (`fits_in_bag`); this shifts a
+>   few **diagnostic** word counts on stderr but not the winning board/total.
+> - `spike_x27` is inherently nondeterministic (HashMap-ordered kernel
+>   representatives); equivalence was shown by matching its full output on every
+>   run where the migrated and HEAD binaries select the same descender words.
 
 > Refactor RFC. No GitHub remote on this repo; ADRs are the decision log, so this
 > proposal lives here with `status: proposed` until accepted/implemented. It is a
