@@ -28,6 +28,9 @@
 //!
 //! Run:  cargo run --release --bin spike_x27 [CSW21_path]
 
+use scrabble_support::fill::word_score;
+use scrabble_support::premium::Premiums;
+use scrabble_support::topology::{Overlap, Word};
 use scrabble_support::words::li;
 use scrabble_support::x27::{invalid_runs, maximal_runs, Bigrams, Slab};
 use std::collections::{HashMap, HashSet};
@@ -315,4 +318,63 @@ fn report(
         println!();
     }
     println!("```");
+
+    score_prefix(grid, f, s, op);
+}
+
+/// Score the 11-play prefix *à titre indicatif* — bag ignored, so assume no
+/// blanks (an upper-ish figure: real tiles only). Premiums apply to NEW tiles
+/// only; reused tiles (foots, descender tops the FILL reuses) score face value.
+/// Every play is a 7-tile bingo ⇒ +50 each. Play order: opener → spine extension
+/// → 8 descenders (each pair's LEFT before its RIGHT) → ×27 FILL. The RIGHT
+/// descender of a pair is laid against an occupied neighbour, so it also forms
+/// the rows 0..=6 perpendicular **Incidental words**, which score on that play.
+fn score_prefix(grid: &[[u8; 15]; 15], f: &[u8], s: &[u8], op: usize) {
+    let prem = Premiums::standard();
+    let col_word = |c: usize| -> Vec<u8> { (0..8).map(|r| grid[r][c]).collect() };
+    // one word's score: `reused` are 0-based positions whose tile is already on
+    // the board (face value, no multiplier, no contribution to the word mult).
+    let sc = |dir: char, row: usize, col: usize, letters: &[u8], reused: &[usize]| -> u32 {
+        let overlaps =
+            reused.iter().map(|&p| Overlap { index: p + 1, cross_turn: 0, cross_index: 0 }).collect();
+        let w = Word { direction: dir, row, col, length: letters.len(), overlaps };
+        word_score(&prem, &w, std::str::from_utf8(letters).unwrap(), &[])
+    };
+
+    let mut plays: Vec<(String, u32)> = Vec::new();
+    // 1. opener (7 new tiles on the empty board)
+    plays.push(("P1  opener".into(), sc('H', 7, op, &s[op..op + 7], &[]) + 50));
+    // 2. spine extension: the other 7 tiles; the opener window is reused.
+    let ext_reused: Vec<usize> = (op..op + 7).collect();
+    plays.push(("P2  spine ext".into(), sc('H', 7, 0, s, &ext_reused) + 50));
+    // 3..10. descenders: foot (pos 7) reused; pair RIGHTs also score incidentals.
+    let order: [usize; 8] = [4, 6, 11, 13, 1, 2, 8, 9]; // singles, then each pair L,R
+    let pair_right: HashMap<usize, usize> =
+        PAIRS.iter().map(|&(l, r)| (r, l)).collect(); // right col -> its left neighbour
+    let mut pn = 3;
+    for &c in &order {
+        let mut play = sc('V', 0, c, &col_word(c), &[7]) + 50;
+        let mut note = String::new();
+        if let Some(&lc) = pair_right.get(&c) {
+            // perpendicular 2-letter incidentals at rows 0..=6 (left col reused).
+            let mut inc = 0u32;
+            for r in 0..=6 {
+                inc += sc('H', r, lc, &[grid[r][lc], grid[r][c]], &[0]);
+            }
+            play += inc;
+            note = format!("  (+{} incidentals, 7 bigrams)", inc);
+        }
+        plays.push((format!("P{:<2} desc col {:<2}{}", pn, c, note), play));
+        pn += 1;
+    }
+    // 11. ×27 FILL: 7 new tiles (cols 0,7,14 + separators); reuses 8 descender tops.
+    let fill_reused: Vec<usize> = DESC.to_vec();
+    plays.push(("P11 ×27 FILL".into(), sc('H', 0, 0, f, &fill_reused) + 50));
+
+    let total: u32 = plays.iter().map(|(_, v)| v).sum();
+    println!("\n### Indicative score (bag ignored ⇒ no blanks; premiums on new tiles only)");
+    for (label, v) in &plays {
+        println!("  {:<28} = {}", label, v);
+    }
+    println!("  {:<28} = {}", "11-PLAY PREFIX TOTAL", total);
 }
