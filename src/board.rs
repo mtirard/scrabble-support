@@ -207,6 +207,14 @@ impl Board {
         }
     }
 
+    /// The letter byte at `(row, col)`, or `None` if the cell is empty.
+    pub fn letter_at(&self, row: usize, col: usize) -> Option<u8> {
+        match self.grid[row][col] {
+            0 => None,
+            ch => Some(ch),
+        }
+    }
+
     /// The placed `(tile_id, letter)` multiset, deduped by id (a reused tile is
     /// counted once), in row-major cell order. The input to [`place_blanks`].
     pub fn tiles(&self) -> Vec<(TileId, u8)> {
@@ -401,6 +409,10 @@ mod tests {
         // the two new cells got fresh, distinct ids
         assert_ne!(v.tiles[1], v.tiles[0]);
         assert_ne!(v.tiles[2], v.tiles[1]);
+        // letter_at mirrors id_at: occupied cells read their byte, empties None
+        assert_eq!(b.letter_at(7, 2), Some(b'T'));
+        assert_eq!(b.letter_at(9, 2), Some(b'P'));
+        assert_eq!(b.letter_at(5, 5), None);
     }
 
     #[test]

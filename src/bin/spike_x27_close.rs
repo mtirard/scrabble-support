@@ -23,12 +23,10 @@
 //! Reuses `x27.rs` (Slab::blocks_for_corners, inverted validator), `fill_closure`,
 //! `words.rs`, `premium.rs`. Run:  cargo run --release --bin spike_x27_close [path]
 
-use scrabble_support::fill::word_score;
+use scrabble_support::board::{Board, Play, TileId};
 use scrabble_support::fill_closure::{solve_budget, Cand};
-use scrabble_support::premium::Premiums;
-use scrabble_support::topology::{Overlap, Word};
 use scrabble_support::words::{li, BAG};
-use scrabble_support::x27::{invalid_runs, Bigrams, Slab};
+use scrabble_support::x27::{Bigrams, Slab};
 use std::collections::{HashMap, HashSet};
 
 const CSW21: &str = "/Users/mtirard/Developer/scrabble/CSW21.txt";
@@ -213,7 +211,7 @@ fn main() {
             for drop in 0..SEP.len() {
                 let seps: Vec<usize> = SEP.iter().copied().filter(|&c| c != SEP[drop]).collect();
                 attempts += 1;
-                if let Some((grid, top, bots)) =
+                if let Some((b, top, bots)) =
                     try_close(f, s, &seps, &pool, blanks_left, &slab, &single_cands, &bottom_by_first)
                 {
                     let in_dict = |word: &[u8]| -> bool {
@@ -225,9 +223,9 @@ fn main() {
                             _ => false,
                         }
                     };
-                    let bad = invalid_runs(&grid, &in_dict);
+                    let bad = b.invalid_runs(&in_dict);
                     if bad.is_empty() {
-                        report(&grid, f, s, *op, &seps, &top, &bots);
+                        report(&b, f, s, *op, &seps, &top, &bots);
                         return;
                     } else {
                         eprintln!("  assembled but {} bad run(s) — rejecting", bad.len());
@@ -255,7 +253,7 @@ fn try_close(
     slab: &Slab,
     single_cands: &[Vec<Vec<u8>>],
     bottom_by_first: &[Vec<Vec<u8>>],
-) -> Option<([[u8; 15]; 15], Vec<(usize, Vec<u8>)>, Vec<(usize, Vec<u8>)>)> {
+) -> Option<(Board, Vec<(usize, Vec<u8>)>, Vec<(usize, Vec<u8>)>)> {
     let mut meta: Vec<Slot> = Vec::new();
     let mut lists: Vec<Vec<Cand>> = Vec::new();
 
@@ -322,14 +320,12 @@ fn try_close(
         chosen[si] = words_ord[oi].clone();
     }
 
-    // assemble the board.
-    let mut grid = [[0u8; 15]; 15];
-    for (c, &b) in f.iter().enumerate() {
-        grid[0][c] = b;
-    }
-    for c in 0..SPINE_LEN {
-        grid[7][c] = s[c];
-    }
+    // assemble the board on an auto-identity Board: laying each descender as a
+    // full 8-letter word reuses the fill top (row 0) and spine foot (row 7)
+    // automatically, so crossing tiles share one physical id.
+    let mut board = Board::standard();
+    board.lay('H', 0, 0, f).ok()?;
+    board.lay('H', 7, 0, &s[..SPINE_LEN]).ok()?;
     let mut top: Vec<(usize, Vec<u8>)> = Vec::new();
     let mut bots: Vec<(usize, Vec<u8>)> = Vec::new();
     for (slot, word) in meta.iter().zip(chosen.iter()) {
@@ -337,51 +333,39 @@ fn try_close(
             Slot::Pair(pi) => {
                 let (cl, cr) = PAIRS[pi];
                 let (l, r) = (&word[0..8], &word[8..16]);
-                for (rr, &b) in l.iter().enumerate() {
-                    grid[rr][cl] = b;
-                }
-                for (rr, &b) in r.iter().enumerate() {
-                    grid[rr][cr] = b;
-                }
+                board.lay('V', 0, cl, l).ok()?;
+                board.lay('V', 0, cr, r).ok()?;
                 top.push((cl, l.to_vec()));
                 top.push((cr, r.to_vec()));
             }
             Slot::Single(c) => {
-                for (rr, &b) in word.iter().enumerate() {
-                    grid[rr][c] = b;
-                }
+                board.lay('V', 0, c, word).ok()?;
                 top.push((c, word.clone()));
             }
             Slot::Bottom(c) => {
-                for (i, &b) in word.iter().enumerate() {
-                    grid[7 + i][c] = b; // pos0 = (7,c) spine foot, reused
-                }
+                board.lay('V', 7, c, word).ok()?; // pos0 = (7,c) spine foot, reused
                 bots.push((c, word.clone()));
             }
         }
     }
     // Defence-in-depth: recompute the realised board's true blank count directly
-    // from the assembled grid and never accept a board needing >BLANKS. (The
+    // from the assembled board and never accept a board needing >BLANKS. (The
     // multiset solver already guarantees this; the guard is a cheap backstop that
     // runs only on a solve success.)
     let mut h = [0i32; 26];
-    for r in 0..15 {
-        for c in 0..15 {
-            if grid[r][c] != 0 {
-                h[li(grid[r][c])] += 1;
-            }
-        }
+    for (_, b) in board.tiles() {
+        h[li(b)] += 1;
     }
     let realb: i32 = (0..26).map(|l| (h[l] - BAG[l] as i32).max(0)).sum();
     if realb > BLANKS {
         return None;
     }
-    Some((grid, top, bots))
+    Some((board, top, bots))
 }
 
 #[allow(clippy::too_many_arguments)]
 fn report(
-    grid: &[[u8; 15]; 15],
+    b: &Board,
     f: &[u8],
     s: &[u8],
     op: usize,
@@ -390,17 +374,12 @@ fn report(
     bots: &[(usize, Vec<u8>)],
 ) {
     let sw = |w: &[u8]| String::from_utf8_lossy(w).into_owned();
-    let placed = grid.iter().flatten().filter(|&&x| x != 0).count();
-    assert_eq!(placed, 98, "perfect game places 98 tiles");
+    assert_eq!(b.tiles().len(), 98, "perfect game places 98 tiles");
 
     // blanks: distinct placed tiles vs bag.
     let mut hist = [0i32; 26];
-    for r in 0..15 {
-        for c in 0..15 {
-            if grid[r][c] != 0 {
-                hist[li(grid[r][c])] += 1;
-            }
-        }
+    for (_, ch) in b.tiles() {
+        hist[li(ch)] += 1;
     }
     let blanks: i32 = (0..26).map(|l| (hist[l] - BAG[l] as i32).max(0)).sum();
     assert!(blanks <= BLANKS, "≤2 blanks (got {})", blanks);
@@ -420,70 +399,58 @@ fn report(
     }
 
     println!("\n### Board\n```");
-    print!("   ");
-    for c in 0..15 {
-        print!("{:>3}", c);
-    }
-    println!();
-    for r in 0..15 {
-        print!("{:>2} ", r);
-        for c in 0..15 {
-            if grid[r][c] == 0 {
-                print!("  .");
-            } else {
-                print!("  {}", grid[r][c] as char);
-            }
-        }
-        println!();
-    }
+    print!("{}", b.render(&HashSet::new()));
     println!("```");
 
-    score(grid, f, s, op, bots);
+    score(b, f, s, op, bots);
 }
 
 /// Indicative engine score of all 14 plays (premiums on new tiles only; +50 per
 /// bingo; each pair's second-laid descender carries its rows-1..=6 incidentals;
 /// the FILL reuses the 8 tops). Bag honoured ⇒ blanks score 0 where used.
-fn score(grid: &[[u8; 15]; 15], f: &[u8], s: &[u8], op: usize, bots: &[(usize, Vec<u8>)]) {
-    let prem = Premiums::standard();
-    // mark blank tiles: any letter placed beyond its bag count (greedy, first seen).
-    let mut budget = [0i32; 26];
-    for l in 0..26 {
-        budget[l] = BAG[l] as i32;
-    }
-    let mut blank = [[false; 15]; 15];
+fn score(b: &Board, f: &[u8], s: &[u8], op: usize, bots: &[(usize, Vec<u8>)]) {
+    let prem = b.premiums();
+    // mark blank tiles: any letter placed beyond its bag count, greedy first-seen
+    // in row-major cell order — exactly the order `Board::tiles()` reports them.
+    let mut budget: [i32; 26] = std::array::from_fn(|l| BAG[l] as i32);
+    let mut blanked: HashSet<TileId> = HashSet::new();
     for r in 0..15 {
         for c in 0..15 {
-            let b = grid[r][c];
-            if b != 0 {
-                if budget[li(b)] > 0 {
-                    budget[li(b)] -= 1;
+            if let Some(ch) = b.letter_at(r, c) {
+                if budget[li(ch)] > 0 {
+                    budget[li(ch)] -= 1;
                 } else {
-                    blank[r][c] = true;
+                    blanked.insert(b.id_at(r, c).unwrap());
                 }
             }
         }
     }
-    let sc = |dir: char, row: usize, col: usize, letters: &[u8], reused: &[usize], blanks: &[usize]| -> u32 {
-        let overlaps = reused.iter().map(|&p| Overlap { index: p + 1, cross_turn: 0, cross_index: 0 }).collect();
-        let w = Word { direction: dir, row, col, length: letters.len(), overlaps };
-        word_score(&prem, &w, std::str::from_utf8(letters).unwrap(), blanks)
-    };
-    let blanks_at = |cells: &[(usize, usize)]| -> Vec<usize> {
-        cells.iter().enumerate().filter(|(_, &(r, c))| blank[r][c]).map(|(i, _)| i).collect()
+    // one word's score: tiles carry their board ids, so a blanked physical tile
+    // reads 0 here and in every other word that reuses it.
+    let sc = |dir: char, row: usize, col: usize, letters: &[u8], reused: &[usize]| -> u32 {
+        let tiles: Vec<TileId> = (0..letters.len())
+            .map(|i| {
+                let (r, c) = match dir {
+                    'H' => (row, col + i),
+                    'V' => (row + i, col),
+                    _ => unreachable!(),
+                };
+                b.id_at(r, c).unwrap()
+            })
+            .collect();
+        Play { dir, row, col, letters: letters.to_vec(), reused: reused.to_vec(), tiles }
+            .word_score(prem, &blanked)
     };
 
     let mut total = 0u32;
     let mut lines: Vec<(String, u32)> = Vec::new();
 
     // opener + spine extension
-    let op_cells: Vec<(usize, usize)> = (op..op + 7).map(|c| (7, c)).collect();
-    let v = sc('H', 7, op, &s[op..op + 7], &[], &blanks_at(&op_cells)) + 50;
+    let v = sc('H', 7, op, &s[op..op + 7], &[]) + 50;
     lines.push(("P1  opener".into(), v));
     total += v;
-    let ext_cells: Vec<(usize, usize)> = (0..14).map(|c| (7, c)).collect();
     let ext_reused: Vec<usize> = (op..op + 7).collect();
-    let v = sc('H', 7, 0, s, &ext_reused, &blanks_at(&ext_cells)) + 50;
+    let v = sc('H', 7, 0, s, &ext_reused) + 50;
     lines.push(("P2  spine ext".into(), v));
     total += v;
 
@@ -492,14 +459,13 @@ fn score(grid: &[[u8; 15]; 15], f: &[u8], s: &[u8], op: usize, bots: &[(usize, V
     let mut pn = 3;
     let order: Vec<usize> = SINGLES.iter().chain([1usize, 2, 8, 9].iter()).copied().collect();
     for &c in &order {
-        let w: Vec<u8> = (0..8).map(|r| grid[r][c]).collect();
-        let cells: Vec<(usize, usize)> = (0..8).map(|r| (r, c)).collect();
-        let mut v = sc('V', 0, c, &w, &[7], &blanks_at(&cells)) + 50;
+        let w: Vec<u8> = (0..8).map(|r| b.letter_at(r, c).unwrap()).collect();
+        let mut v = sc('V', 0, c, &w, &[7]) + 50;
         let mut note = String::new();
         if let Some(&lc) = pair_right.get(&c) {
             let mut inc = 0u32;
             for r in 0..=6 {
-                inc += sc('H', r, lc, &[grid[r][lc], grid[r][c]], &[0], &blanks_at(&[(r, lc), (r, c)]));
+                inc += sc('H', r, lc, &[b.letter_at(r, lc).unwrap(), b.letter_at(r, c).unwrap()], &[0]);
             }
             v += inc;
             note = format!("  (+{} incidentals)", inc);
@@ -510,16 +476,14 @@ fn score(grid: &[[u8; 15]; 15], f: &[u8], s: &[u8], op: usize, bots: &[(usize, V
     }
 
     // ×27 FILL (reuses the 8 tops).
-    let fill_cells: Vec<(usize, usize)> = (0..15).map(|c| (0, c)).collect();
-    let v = sc('H', 0, 0, f, &DESC, &blanks_at(&fill_cells)) + 50;
+    let v = sc('H', 0, 0, f, &DESC) + 50;
     lines.push(("P11 ×27 FILL".into(), v));
     total += v;
     pn = 12; // bottom descenders are plays 12, 13, 14
 
     // 3 bottom descenders (rows 7..14, foot at pos 0 reused).
     for (c, w) in bots {
-        let cells: Vec<(usize, usize)> = (0..8).map(|i| (7 + i, *c)).collect();
-        let v = sc('V', 7, *c, w, &[0], &blanks_at(&cells)) + 50;
+        let v = sc('V', 7, *c, w, &[0]) + 50;
         lines.push((format!("P{:<2} bottom col {:<2}", pn, c), v));
         total += v;
         pn += 1;

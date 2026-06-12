@@ -28,11 +28,9 @@
 //!
 //! Run:  cargo run --release --bin spike_x27 [CSW21_path]
 
-use scrabble_support::fill::word_score;
-use scrabble_support::premium::Premiums;
-use scrabble_support::topology::{Overlap, Word};
+use scrabble_support::board::{Board, Play};
 use scrabble_support::words::li;
-use scrabble_support::x27::{invalid_runs, maximal_runs, Bigrams, Slab};
+use scrabble_support::x27::{Bigrams, Slab};
 use std::collections::{HashMap, HashSet};
 
 const CSW21: &str = "/Users/mtirard/Developer/scrabble/CSW21.txt";
@@ -186,10 +184,10 @@ fn main() {
                 continue;
             }
             // consistent (fill, spine) — assemble the board and confirm.
-            if let Some(grid) = assemble(f, s, &single_word, &pk) {
-                let bad = invalid_runs(&grid, &in_dict);
+            if let Some(b) = assemble(f, s, &single_word, &pk) {
+                let bad = b.invalid_runs(&in_dict);
                 if bad.is_empty() {
-                    report(&grid, f, s, *op, &w7set, &w8set, &w14set, &w15set);
+                    report(&b, f, s, *op, &w7set, &w8set, &w14set, &w15set);
                     return;
                 } else {
                     // Should not happen given the pin logic, but the validator is
@@ -207,48 +205,35 @@ fn main() {
     println!("NO ×27 prefix found over {} fills", fills_scanned);
 }
 
-/// Place spine, fill, and the 8 descenders. Returns the 15×15 letter grid, or
+/// Place spine, fill, and the 8 descenders on an auto-identity [`Board`]. Each
+/// descender is laid as a full 8-letter vertical word: its top (row 0) and foot
+/// (row 7) cells are already occupied by the fill / spine, so [`Board::lay`]
+/// reuses them automatically and a pin mismatch surfaces as a `Conflict`. Returns
 /// `None` if a pin disagrees (a defensive check; the search should not offer one).
 fn assemble(
     f: &[u8],
     s: &[u8],
     single_word: &[Vec<Option<Vec<u8>>>],
     pk: &[&PairKernel],
-) -> Option<[[u8; 15]; 15]> {
-    let mut grid = [[0u8; 15]; 15];
-    for (c, &b) in f.iter().enumerate() {
-        grid[0][c] = b; // row-0 fill, all 15 cols
-    }
-    for c in 0..SPINE_LEN {
-        grid[7][c] = s[c]; // row-7 spine, cols 0..=13
-    }
-    let mut place = |col: usize, d: &[u8]| -> bool {
-        if d[0] != f[col] || d[7] != s[col] {
-            return false;
-        }
-        for r in 1..=6 {
-            grid[r][col] = d[r];
-        }
-        true
-    };
+) -> Option<Board> {
+    let mut b = Board::standard();
+    b.lay('H', 0, 0, f).ok()?; // row-0 fill, all 15 cols
+    b.lay('H', 7, 0, &s[..SPINE_LEN]).ok()?; // row-7 spine, cols 0..=13
     for &c in &SINGLES {
         let d = single_word[li(f[c])][li(s[c])].as_ref()?;
-        if !place(c, d) {
-            return None;
-        }
+        b.lay('V', 0, c, d).ok()?; // top/foot reused; interior rows 1..=6 new
     }
     for (i, &(cl, cr)) in PAIRS.iter().enumerate() {
         let (l, r) = pk[i].block.get(&(s[cl], s[cr]))?;
-        if !place(cl, l) || !place(cr, r) {
-            return None;
-        }
+        b.lay('V', 0, cl, l).ok()?;
+        b.lay('V', 0, cr, r).ok()?;
     }
-    Some(grid)
+    Some(b)
 }
 
 #[allow(clippy::too_many_arguments)]
 fn report(
-    grid: &[[u8; 15]; 15],
+    b: &Board,
     f: &[u8],
     s: &[u8],
     op: usize,
@@ -258,6 +243,7 @@ fn report(
     w15: &HashSet<Vec<u8>>,
 ) {
     let sw = |w: &[u8]| String::from_utf8_lossy(w).into_owned();
+    let col_word = |c: usize| -> Vec<u8> { (0..8).map(|r| b.letter_at(r, c).unwrap()).collect() };
 
     // independent re-validation of the winner.
     assert!(w15.contains(&f.to_vec()), "fill ∈ CSW21");
@@ -266,18 +252,17 @@ fn report(
     assert!(w7.contains(&opener), "opener ∈ CSW21");
     assert!(op <= 7 && op + 6 >= 7, "opener covers centre col 7");
     for &c in &DESC {
-        let d: Vec<u8> = (0..8).map(|r| grid[r][c]).collect();
+        let d = col_word(c);
         assert!(w8.contains(&d), "descender col {} ∈ CSW21", c);
         assert_eq!(d[0], f[c], "descender top reuses fill");
         assert_eq!(d[7], s[c], "descender foot reuses spine");
     }
     // the ×27: all three row-0 TWs occupied by the single fill play.
     for &c in &TW {
-        assert!(grid[0][c] != 0, "TW col {} covered by the fill", c);
+        assert!(b.letter_at(0, c).is_some(), "TW col {} covered by the fill", c);
     }
-    let placed = grid.iter().flatten().filter(|&&x| x != 0).count();
     // 15 fill + 14 spine + 8 descenders × 6 interior rows = 15 + 14 + 48 = 77 cells.
-    assert_eq!(placed, 77, "prefix occupies 77 cells");
+    assert_eq!(b.tiles().len(), 77, "prefix occupies 77 cells");
 
     println!("\n=== ×27-edge PREFIX (row-0) — 11 plays, bag closure deferred (ADR-0007) ===");
     println!("FILL  row 0  : {}  (×27: TWs at cols 0,7,14 all new)", sw(f));
@@ -290,36 +275,21 @@ fn report(
     );
     println!("\ndescenders (top row 0 reused by FILL, foot row 7 reused by SPINE):");
     for &c in &DESC {
-        let d: Vec<u8> = (0..8).map(|r| grid[r][c]).collect();
+        let d = col_word(c);
         let kind = if SINGLES.contains(&c) { "single" } else { "pair  " };
         println!("  col {:>2} {}  {}", c, kind, sw(&d));
     }
     println!("\nincidental words (the slab's tax — pairs {:?}, rows 1..=6):", PAIRS);
-    for run in maximal_runs(grid).into_iter().filter(|r| r.word.len() == 2) {
+    for run in b.runs().into_iter().filter(|r| r.word.len() == 2) {
         println!("  ({},{}) {}", run.row, run.col, sw(&run.word));
     }
     println!("separators (new fill tiles): {:?}   TW cols: {:?}", SEP, TW);
 
     println!("\n### Board (rows 0..14, prefix only)\n```");
-    print!("   ");
-    for c in 0..15 {
-        print!("{:>3}", c);
-    }
-    println!();
-    for r in 0..15 {
-        print!("{:>2} ", r);
-        for c in 0..15 {
-            if grid[r][c] == 0 {
-                print!("  .");
-            } else {
-                print!("  {}", grid[r][c] as char);
-            }
-        }
-        println!();
-    }
+    print!("{}", b.render(&HashSet::new()));
     println!("```");
 
-    score_prefix(grid, f, s, op);
+    score_prefix(b, f, s, op);
 }
 
 /// Score the 11-play prefix *à titre indicatif* — bag ignored, so assume no
@@ -329,16 +299,23 @@ fn report(
 /// → 8 descenders (each pair's LEFT before its RIGHT) → ×27 FILL. The RIGHT
 /// descender of a pair is laid against an occupied neighbour, so it also forms
 /// the rows 0..=6 perpendicular **Incidental words**, which score on that play.
-fn score_prefix(grid: &[[u8; 15]; 15], f: &[u8], s: &[u8], op: usize) {
-    let prem = Premiums::standard();
-    let col_word = |c: usize| -> Vec<u8> { (0..8).map(|r| grid[r][c]).collect() };
+fn score_prefix(b: &Board, f: &[u8], s: &[u8], op: usize) {
+    let prem = b.premiums();
+    let nb = HashSet::new();
+    let col_word = |c: usize| -> Vec<u8> { (0..8).map(|r| b.letter_at(r, c).unwrap()).collect() };
     // one word's score: `reused` are 0-based positions whose tile is already on
-    // the board (face value, no multiplier, no contribution to the word mult).
+    // the board (face value, no multiplier, no contribution to the word mult). Bag
+    // ignored ⇒ no blanks, so the tile ids carry no information here.
     let sc = |dir: char, row: usize, col: usize, letters: &[u8], reused: &[usize]| -> u32 {
-        let overlaps =
-            reused.iter().map(|&p| Overlap { index: p + 1, cross_turn: 0, cross_index: 0 }).collect();
-        let w = Word { direction: dir, row, col, length: letters.len(), overlaps };
-        word_score(&prem, &w, std::str::from_utf8(letters).unwrap(), &[])
+        Play {
+            dir,
+            row,
+            col,
+            letters: letters.to_vec(),
+            reused: reused.to_vec(),
+            tiles: (0..letters.len() as u32).collect(),
+        }
+        .word_score(prem, &nb)
     };
 
     let mut plays: Vec<(String, u32)> = Vec::new();
@@ -359,7 +336,7 @@ fn score_prefix(grid: &[[u8; 15]; 15], f: &[u8], s: &[u8], op: usize) {
             // perpendicular 2-letter incidentals at rows 0..=6 (left col reused).
             let mut inc = 0u32;
             for r in 0..=6 {
-                inc += sc('H', r, lc, &[grid[r][lc], grid[r][c]], &[0]);
+                inc += sc('H', r, lc, &[b.letter_at(r, lc).unwrap(), b.letter_at(r, c).unwrap()], &[0]);
             }
             play += inc;
             note = format!("  (+{} incidentals, 7 bigrams)", inc);
