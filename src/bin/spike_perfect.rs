@@ -22,7 +22,7 @@
 use scrabble_support::board::Play;
 use scrabble_support::fill_closure::{self, Cand};
 use scrabble_support::premium::Premiums;
-use scrabble_support::words::{li, BAG};
+use scrabble_support::words::{li, WordList, BAG};
 use std::collections::{HashMap, HashSet};
 
 const CSW21: &str = "/Users/mtirard/Developer/scrabble/CSW21.txt";
@@ -74,16 +74,7 @@ fn d_id(c: usize) -> u32 {
 
 fn load_words() -> HashMap<usize, Vec<Vec<u8>>> {
     let path = std::env::args().nth(1).unwrap_or_else(|| CSW21.to_string());
-    let text = std::fs::read_to_string(&path).expect("read CSW21");
-    let mut by_len: HashMap<usize, Vec<Vec<u8>>> = Default::default();
-    for line in text.lines() {
-        let w = line.trim();
-        if w.is_empty() || !w.bytes().all(|b| b.is_ascii_uppercase()) {
-            continue;
-        }
-        by_len.entry(w.len()).or_default().push(w.bytes().collect());
-    }
-    by_len
+    WordList::load(&path, &[7, 8, 15]).expect("read CSW21").by_len_bytes(&[7, 8, 15])
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]

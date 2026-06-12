@@ -76,4 +76,13 @@ impl WordList {
     pub fn of_len(&self, n: usize) -> &[String] {
         self.by_len.get(&n).map(Vec::as_slice).unwrap_or(&[])
     }
+
+    /// The requested lengths as a byte-bucket map (`length -> words as bytes`),
+    /// the shape the construction spikes work in. Words keep their load order.
+    pub fn by_len_bytes(&self, lengths: &[usize]) -> HashMap<usize, Vec<Vec<u8>>> {
+        lengths
+            .iter()
+            .map(|&n| (n, self.of_len(n).iter().map(|w| w.as_bytes().to_vec()).collect()))
+            .collect()
+    }
 }

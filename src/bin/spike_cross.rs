@@ -8,7 +8,7 @@
 
 use scrabble_support::board::{place_blanks, Play, TileId};
 use scrabble_support::premium::Premiums;
-use scrabble_support::words::{self, li, VALUES};
+use scrabble_support::words::{self, li, WordList, VALUES};
 use std::collections::HashSet;
 
 const CSW21: &str = "/Users/mtirard/Developer/scrabble/CSW21.txt";
@@ -19,16 +19,7 @@ fn val(b: u8) -> u32 {
 
 fn load_words() -> std::collections::HashMap<usize, Vec<Vec<u8>>> {
     let path = std::env::args().nth(1).unwrap_or_else(|| CSW21.to_string());
-    let text = std::fs::read_to_string(&path).expect("read CSW21");
-    let mut by_len: std::collections::HashMap<usize, Vec<Vec<u8>>> = Default::default();
-    for line in text.lines() {
-        let w = line.trim();
-        if w.is_empty() || !w.bytes().all(|b| b.is_ascii_uppercase()) {
-            continue;
-        }
-        by_len.entry(w.len()).or_default().push(w.bytes().collect());
-    }
-    by_len
+    WordList::load(&path, &[7, 8, 15]).expect("read CSW21").by_len_bytes(&[7, 8, 15])
 }
 
 // finish word (15 letters) on a line, interior block [s,s+7] reused.

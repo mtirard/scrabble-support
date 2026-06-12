@@ -25,7 +25,7 @@
 
 use scrabble_support::board::{Board, Play, TileId};
 use scrabble_support::fill_closure::{solve_budget, Cand};
-use scrabble_support::words::{li, BAG};
+use scrabble_support::words::{li, WordList, BAG};
 use scrabble_support::x27::{Bigrams, Slab};
 use std::collections::{HashMap, HashSet};
 
@@ -77,17 +77,7 @@ fn scarce_score(w: &[u8]) -> usize {
 }
 
 fn load_by_len(path: &str, lengths: &[usize]) -> HashMap<usize, Vec<Vec<u8>>> {
-    let text = std::fs::read_to_string(path).expect("read CSW21");
-    let want: HashSet<usize> = lengths.iter().copied().collect();
-    let mut by_len: HashMap<usize, Vec<Vec<u8>>> = Default::default();
-    for line in text.lines() {
-        let w = line.trim();
-        if w.is_empty() || !want.contains(&w.len()) || !w.bytes().all(|b| b.is_ascii_uppercase()) {
-            continue;
-        }
-        by_len.entry(w.len()).or_default().push(w.bytes().collect());
-    }
-    by_len
+    WordList::load(path, lengths).expect("read CSW21").by_len_bytes(lengths)
 }
 
 fn opener_pos(spine: &[u8], w7: &HashSet<Vec<u8>>) -> Option<usize> {

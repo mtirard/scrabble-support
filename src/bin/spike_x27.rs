@@ -29,7 +29,7 @@
 //! Run:  cargo run --release --bin spike_x27 [CSW21_path]
 
 use scrabble_support::board::{Board, Play};
-use scrabble_support::words::li;
+use scrabble_support::words::{li, WordList};
 use scrabble_support::x27::{Bigrams, Slab};
 use std::collections::{HashMap, HashSet};
 
@@ -48,17 +48,7 @@ const KERNEL_BUDGET: u64 = 2_000_000;
 
 fn load_by_len(lengths: &[usize]) -> HashMap<usize, Vec<Vec<u8>>> {
     let path = std::env::args().nth(1).unwrap_or_else(|| CSW21.to_string());
-    let text = std::fs::read_to_string(&path).expect("read CSW21");
-    let want: HashSet<usize> = lengths.iter().copied().collect();
-    let mut by_len: HashMap<usize, Vec<Vec<u8>>> = Default::default();
-    for line in text.lines() {
-        let w = line.trim();
-        if w.is_empty() || !want.contains(&w.len()) || !w.bytes().all(|b| b.is_ascii_uppercase()) {
-            continue;
-        }
-        by_len.entry(w.len()).or_default().push(w.bytes().collect());
-    }
-    by_len
+    WordList::load(&path, lengths).expect("read CSW21").by_len_bytes(lengths)
 }
 
 /// One 7-letter window of a 14-letter spine that covers centre col 7. The spine
