@@ -174,6 +174,13 @@ A word formed *perpendicular to a play by adjacency*, not the play's main word �
 ADR-0004 deferred. The ×27 family is the first to admit them. V1 **validates** every incidental
 (each maximal run $\ge 2$ must be in CSW21) but does **not score** it (ADR-0007). _Avoid_:
 "cross-word" (ambiguous with a clean **Overlap**).
+A **Descender pair**'s incidentals span rows **0–6**: rows 1–6 are gated by the 2×8 block
+kernel, but **row 0** (the two adjacent tops) is *not* a final-board maximal run (the ×27 fill
+absorbs it into the 15-letter edge word) — yet it **is** a played word *in sequence*, formed by
+the second pair-descender *before* the fill (which is necessarily last, reusing all 8 tops). So
+the **row-0 pair-top bigram must itself be a valid CSW21 word**; a builder that gates only rows
+1–6 produces a *sequence-illegal* game (research/0024: 0023's `UI`/`CA` tops). This transient is
+invisible to a final-board run-scan and must be checked separately (a fill-level gate).
 
 ## Relationships
 
