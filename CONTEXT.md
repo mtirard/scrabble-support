@@ -182,6 +182,22 @@ the **row-0 pair-top bigram must itself be a valid CSW21 word**; a builder that 
 1–6 produces a *sequence-illegal* game (research/0024: 0023's `UI`/`CA` tops). This transient is
 invisible to a final-board run-scan and must be checked separately (a fill-level gate).
 
+**×9 bottom edge** (the scoring bottom of a ×27 perfect game, research/0025):
+The *opposite* edge from the ×27 fill, finished as three plays that capture all three of its
+TWs — mirroring the four-×9 H's bottom row but seeded by one **Descender** instead of the
+col-7 spine. A single bottom descender at a *separator* column $c$ seeds the interior cell
+$(14,c)$; an 8-letter **build** $\text{finish}[s..s{+}8]$ ($1\le s\le 6$) laid on row 14 reuses
+only that seed and covers the **mid-edge TW** $(14,7)$ with a new tile (build scores **×3**); the
+full 15-letter **finish** reuses the build's 8 cells and places both corner TWs anew (finish
+scores **×9** over the whole sum). _Why ×9 not ×27_: 8 contiguous interior cells always include
+col 7, so the build (not the finish) consumes the mid-edge TW; a ×27 bottom would need 8
+scattered descenders, busting the play budget. The finish is a *second "fill"* — chosen first, it
+pins the 8 build cells + corners, then build + descender are matched to it.
+A second **transient** word lives here (cf. the row-0 pair tops): play order is forced
+descender → build → finish, and when the build lands, row 14's maximal run **is** the 8-letter
+build, so it must be a valid CSW21 word — yet the finish then subsumes it into one 15-run, hiding
+it from the final board. Gate it exactly as the row-0 pair tops are gated.
+
 ## Relationships
 
 - A **Perfect support** is the disjoint union of exactly $m$ **Plays** (a partition of its cells).
@@ -195,6 +211,10 @@ invisible to a final-board run-scan and must be checked separately (a fill-level
 - A col-7 (or mid-edge) through-word and a **×27 edge** are *mutually exclusive* on the same line —
   both want the mid-edge TW. **At most one ×27 edge per perfect game** (two would need 16
   descenders, exceeding the 14-play budget).
+- The **×9 bottom edge** sits on the edge *opposite* the **×27 edge** (row 14 to the fill's row 0);
+  they share no cells and do not compete for premiums. The ×27 fill dominates value (×27 over the
+  full sum), the ×9 finish is the next-largest lever (×9 over the full sum) — so the fill is fixed
+  at its dictionary ceiling and the finish maximised subject to bag closure (research/0025).
 
 ## Flagged ambiguities
 
