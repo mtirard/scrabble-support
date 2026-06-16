@@ -88,8 +88,25 @@ sequence-legal ×27+×9 record **2783 → 2832**. Code: `src/bin/spike_x27_tripl
 research/0028 then swept the *whole* adjacency space at once — all C(10,2)=45 separator placements
 ({3,11}⊆sep + 2 free), with 0, 1, or 2 triples — in `src/bin/spike_x27_struct.rs`. **Two triples**
 (`{4,5,6}` and `{8,9,10}`, the only two 3-runs) reach **2837** (oracle `docs/research/0028.wl`,
-PASS). This also bounds the lever: given `{3,11}⊆sep`, the longest run is 3, so no 4-wide kernel is
-reachable (it would cost a DL worth 27·value, unrepayable), and at most two triples exist. The fill
-is already the dictionary maximum (1508), so 2837 is the ceiling of the descender-structure lever at
-these bounds; the remaining open levers are play-order (left-to-right triples score embedded bigrams
-too) and incidental *scoring* / closure rigour.
+PASS). This also bounds the *structure* lever: given `{3,11}⊆sep`, the longest run is 3, so no
+4-wide kernel is reachable (it would cost a DL worth 27·value, unrepayable), and at most two triples
+exist. The fill is already the dictionary maximum (1508), so 2837 is the ceiling of the
+descender-structure lever at these bounds.
+
+## Amendment (research/0029): play order is a score lever, 2837 → 2867
+
+The outer-first play order 0026–0028 committed to is not the only one. A **Descender triple** can
+also be laid **left-to-right** (c0, c1, c2): when the middle column lands it forms the seven (c0,c1)
+2-letter incidentals (scored that turn, and required valid — including the **row-0** transient = the
+fill letters there), and the last column forms the seven trigrams. So left-to-right scores *7
+bigrams + 7 trigrams* where outer-first scores *7 trigrams* — strictly more where that column pair
+is a valid CSW21 bigram at every row 0..6 (new kernel helper `x27::pair_rows_ok`, TDD'd; the 3-wide
+analogue of laying a 2×8 pair-block). The symmetric right-to-left scores the (c1,c2) bigrams. This
+is a *scoring* refinement, not a search-space one — the feasible boards are 0028's (the final board
+is order-independent), re-scored in the best feasible order per triple, outer-first the fallback —
+so the record can only rise. `src/bin/spike_x27_order.rs` sweeps the 36 triple-bearing layouts
+(0-triple layouts are unaffected, ≤2783) seeded at 2837 and takes the right triple `{8,9,10}`
+left-to-right (`(8,9)` = `UT NE DA OK AW BO LO`), lifting the sequence-legal record to **2867**
+(oracle `docs/research/0029.wl`, PASS). The remaining open levers are the **×27 bottom edge** (the
+directional-word asymmetry of a vertical flip — a different descender dictionary slice) and
+incidental-scoring / closure rigour.

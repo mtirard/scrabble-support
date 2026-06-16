@@ -186,8 +186,24 @@ three fill letters must be a valid CSW21 trigram — the **row-0 triple-top trig
 Given `{3,11}⊆sep`, the only two possible 3-runs are left `{4,5,6}` and right `{8,9,10}`, so a
 build admits **at most two triples** (research/0028 takes both, reaching 2837) and **no** 4-wide
 run (which would cost a row-0 DL worth 27·value). With the fill already at the dictionary maximum,
-this bounds the **descender-structure lever**: the open frontier is play order (a left-to-right
-triple scores its embedded column bigrams *and* trigrams) and incidental *scoring*, not wider blocks.
+this bounds the **descender-structure lever**: the open frontier is play order and incidental
+*scoring*, not wider blocks.
+
+**Triple play order** (research/0029):
+A **Descender triple**'s three vertical descenders can be laid in three incidental-distinct orders
+(the final board, hence all *vertical* scores, is identical across them — only the *horizontal*
+incidentals differ): **outer-first** (the two non-adjacent outer columns then the middle ⇒ the
+middle forms all seven rows-0..6 **trigrams**, the outer columns none — what 0026–0028 assumed),
+**left-to-right** (c0, c1, c2 ⇒ when c1 lands it forms the seven **(c0,c1) bigrams**, scored that
+turn, then c2 forms the trigrams), and the symmetric **right-to-left** (the (c1,c2) bigrams). A
+bigram order scores *7 bigrams + 7 trigrams* vs outer-first's *7 trigrams* — strictly more where
+the (c0,c1) [or (c1,c2)] column pair is a valid CSW21 bigram at every row 0..6, **including row 0**
+(the descender tops = the fill's letters there, a transient played word before the fill). It is a
+*scoring* refinement, not a search-space one: the feasible boards are unchanged, each is re-scored
+in its best feasible order per triple (outer-first stays the fallback). research/0029 takes the
+right triple `{8,9,10}` left-to-right (`(8,9)` reads `UT NE DA OK AW BO LO`), lifting the record
+**2837 → 2867** (kernel gate `x27::pair_rows_ok`). The remaining open lever is the **×27 bottom
+edge** (the directional-word asymmetry of a vertical flip) and incidental-scoring rigour.
 
 **Incidental word**:
 A word formed *perpendicular to a play by adjacency*, not the play's main word — the thing

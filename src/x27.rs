@@ -410,6 +410,21 @@ fn bucket_by_row(
     })
 }
 
+/// True iff two *adjacent* 8-letter **Descenders** form a valid CSW21 bigram at
+/// every row 0..=6 — the seven transient 2-letter **Incidental words** a triple
+/// played *left-to-right* asserts when its second column lands (before the third,
+/// and before the ×27 fill). Unlike the [`Slab`] pair kernel (which gates only the
+/// interior rows 1..=6, leaving row 0 to the separate fill bigram gate), this
+/// includes **row 0** (the descender tops, equal to the fill's letters at those
+/// columns): in a left-to-right play that top bigram is itself a played word and
+/// must be valid. Row 7 (the spine foot) is excluded — it belongs to the spine
+/// word, not an incidental. A triple played left-to-right requires its left
+/// column pair to pass this; right-to-left, its right pair — *on top of* the
+/// trigram validity [`TripleSlab`] already guarantees (outer-first needs neither).
+pub fn pair_rows_ok(left: &[u8], right: &[u8], bg: &Bigrams) -> bool {
+    (0..=6).all(|r| bg.ok(left[r], right[r]))
+}
+
 /// A maximal occupancy run of length ≥2 on the board: `dir` is 'H' or 'V',
 /// `(row, col)` its first cell, `word` its letters in reading order.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -644,6 +659,21 @@ mod tests {
         let slab = toy_triple_multi();
         // foot S does not exist on the col-1 (Y) words here.
         assert!(slab.blocks_for_corners([b'X', b'Y', b'Z'], [b'P', b'S', b'T'], 1_000_000).is_empty());
+    }
+
+    #[test]
+    fn pair_rows_ok_requires_all_seven_rows_0_to_6_valid() {
+        let bg = Bigrams::from_words(&["AA", "BB"]);
+        // rows 0..=6 all (A,A): valid. (feet at row 7 differ, irrelevant.)
+        assert!(pair_rows_ok(&w("AAAAAAAP"), &w("AAAAAAAR"), &bg));
+        // row 0 tops (X,Y) is not a bigram here ⇒ a left-to-right play is illegal,
+        // even though rows 1..=6 are all (A,A). (The Slab pair kernel, gating only
+        // rows 1..=6, would have missed this.)
+        assert!(!pair_rows_ok(&w("XAAAAAAP"), &w("YAAAAAAR"), &bg));
+        // an interior row (row 2: B vs A) breaks it.
+        assert!(!pair_rows_ok(&w("AABAAAAP"), &w("AAAAAAAR"), &bg));
+        // row 7 (the spine foot) is excluded: feet (P,Q) need not be a bigram.
+        assert!(pair_rows_ok(&w("AAAAAAAP"), &w("AAAAAAAQ"), &bg));
     }
 
     fn put(grid: &mut [[u8; 15]; 15], dir: char, r: usize, c: usize, s: &str) {
