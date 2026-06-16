@@ -169,6 +169,21 @@ pinned to the **Spine**. The unit of the slab's incidental tax. The build *minim
 count: the eight descenders are laid as **two pairs + four isolated singles** (pigeonhole forces
 $\ge 2$ adjacencies, never fewer; singles brush no neighbour and form no incidental).
 
+**Descender triple** (a.k.a. **3×8 word-block**):
+Three *consecutive* **Descenders** whose six shared interior rows (1–6) each form a valid
+**3-letter** **Incidental word** — the 3-wide generalisation of the **Descender pair** (kernel
+`x27::Trigrams` + `x27::TripleSlab`, ADR-0007's deferred piece, implemented research/0027). Laid
+**outer-first** (the two non-adjacent outer columns, then the middle column last): the outer pair
+form no mutual incidental (gap between them), and the middle completes all six 3-letter rows at
+once, so only **trigrams** must be valid, never bigrams. Its purpose is not mainly the richer
+incidentals but **layout freedom**: a triple *absorbs a separator*, freeing one (e.g. on col 1)
+that a pair-only layout would spend forcing cols 1,2 to be a pair — which admits high-UB fills
+the pair bigram gate would bar (research/0027: `OXYPHENBUTAZONE`, lifting the record to 2832).
+Like the pair, its **row 0** is a transient: when the middle descender lands it forms the row-0
+3-letter run from the **fill's** letters at the triple columns *before* the fill exists, so those
+three fill letters must be a valid CSW21 trigram — the **row-0 triple-top trigram gate**, the
+3-letter generalisation of the row-0 pair-top bigram gate.
+
 **Incidental word**:
 A word formed *perpendicular to a play by adjacency*, not the play's main word — the thing
 ADR-0004 deferred. The ×27 family is the first to admit them. V1 **validates** every incidental

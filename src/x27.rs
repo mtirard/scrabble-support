@@ -210,6 +210,206 @@ impl Slab {
     }
 }
 
+/// The CSW21 three-letter words, as a 26×26×26 truth table over A..Z (17,576
+/// entries, boxed to keep it off the stack). The trigram analogue of [`Bigrams`]:
+/// the gate for a 3-wide **Descender triple** (ADR-0007's deferred kernel).
+#[derive(Clone)]
+pub struct Trigrams {
+    ok: Box<[bool]>, // index li(a)*676 + li(b)*26 + li(c)
+}
+
+impl Trigrams {
+    /// Build from a dictionary slice; only the length-3 entries are used.
+    pub fn from_words<S: AsRef<str>>(words: &[S]) -> Trigrams {
+        let mut ok = vec![false; 26 * 26 * 26].into_boxed_slice();
+        for w in words {
+            let b = w.as_ref().as_bytes();
+            if b.len() == 3 && b.iter().all(|c| c.is_ascii_uppercase()) {
+                ok[li(b[0]) * 676 + li(b[1]) * 26 + li(b[2])] = true;
+            }
+        }
+        Trigrams { ok }
+    }
+
+    /// Is `a``b``c` (three uppercase ASCII bytes) a valid CSW21 three-letter word?
+    #[inline]
+    pub fn ok(&self, a: u8, b: u8, c: u8) -> bool {
+        self.ok[li(a) * 676 + li(b) * 26 + li(c)]
+    }
+}
+
+/// One realised 3×8 word-block: three 8-letter **Descender** words (columns
+/// left→middle→right) whose six shared interior rows (positions 1..=6) are all
+/// valid 3-letter **Incidental words**. `feet` are the reused **Spine** cells
+/// (position 7); the tops (position 0) are the fixed triple the block was built
+/// for. The middle column is laid LAST (outer-first play order), so the only
+/// transient words it must satisfy are the trigrams these six rows assert (plus
+/// the row-0 fill gate, checked separately).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TripleBlock {
+    pub words: [Vec<u8>; 3],
+    pub feet: [u8; 3],
+}
+
+/// The 3×8 block kernel: 8-letter **Descender** words bucketed by their top
+/// (position-0) letter, plus the **Trigrams** table that gates three adjacent
+/// columns. Mirrors [`Slab`]; reuses the same bucketing and budgeted DFS shape,
+/// branching over trigram-valid `(x, y, z)` letter triples instead of bigrams.
+pub struct TripleSlab {
+    trigrams: Trigrams,
+    by_first: Vec<Vec<Vec<u8>>>, // [first letter] -> 8-letter words
+}
+
+impl TripleSlab {
+    /// Index the length-8 words by first letter. Non-length-8 words are ignored.
+    pub fn new(words8: &[Vec<u8>], trigrams: Trigrams) -> TripleSlab {
+        let mut by_first = vec![Vec::new(); 26];
+        for w in words8 {
+            if w.len() == 8 {
+                by_first[li(w[0])].push(w.clone());
+            }
+        }
+        TripleSlab { trigrams, by_first }
+    }
+
+    /// Every foot trigram reachable by an adjacent **Descender triple** whose tops
+    /// are `t = [t0, t1, t2]`: one representative `[foot0, foot1, foot2]` per
+    /// distinct reachable foot triple. Interior rows 1..=6 must each be a valid
+    /// 3-letter **Incidental word**; rows 0 (tops, absorbed by the ×27 fill) and 7
+    /// (feet, absorbed by the spine) are not constrained. Used to test spine
+    /// compatibility before the (heavier) full enumeration. `budget` bounds the
+    /// DFS-node count.
+    pub fn feet_for_top(&self, t: [u8; 3], budget: u64) -> Vec<[u8; 3]> {
+        let cols = [&self.by_first[li(t[0])], &self.by_first[li(t[1])], &self.by_first[li(t[2])]];
+        let idx: [Vec<usize>; 3] =
+            std::array::from_fn(|i| (0..cols[i].len()).collect());
+        let mut found: HashMap<[u8; 3], [usize; 3]> = HashMap::new();
+        let mut nodes = 0u64;
+        self.dfs(1, &idx, &cols, &mut found, &mut nodes, budget);
+        found.into_keys().collect()
+    }
+
+    /// Every 3×8 block with all corners fixed — tops `t` and feet `f` — and
+    /// interior rows 1..=6 all valid **Incidental words**. Like
+    /// [`Slab::blocks_for_corners`] this does NOT dedupe: each distinct interior is
+    /// a distinct 24-tile multiset, the triple's bag-balancing freedom during
+    /// closure. `budget` bounds the DFS-node count.
+    pub fn blocks_for_corners(&self, t: [u8; 3], f: [u8; 3], budget: u64) -> Vec<TripleBlock> {
+        let cols: [Vec<Vec<u8>>; 3] = std::array::from_fn(|i| {
+            self.by_first[li(t[i])].iter().filter(|w| w[7] == f[i]).cloned().collect()
+        });
+        let refs: [&Vec<Vec<u8>>; 3] = [&cols[0], &cols[1], &cols[2]];
+        let idx: [Vec<usize>; 3] = std::array::from_fn(|i| (0..refs[i].len()).collect());
+        let mut out: Vec<[usize; 3]> = Vec::new();
+        let mut nodes = 0u64;
+        self.collect(1, &idx, &refs, &mut out, &mut nodes, budget);
+        out.into_iter()
+            .map(|[a, b, c]| TripleBlock {
+                words: [cols[0][a].clone(), cols[1][b].clone(), cols[2][c].clone()],
+                feet: f,
+            })
+            .collect()
+    }
+
+    /// Bucket each column by its letter at `row`; branch over trigram-valid
+    /// `(x, y, z)`; on reaching row 7 (interior exhausted) record one block per
+    /// distinct foot triple.
+    fn dfs(
+        &self,
+        row: usize,
+        sets: &[Vec<usize>; 3],
+        cols: &[&Vec<Vec<u8>>; 3],
+        found: &mut HashMap<[u8; 3], [usize; 3]>,
+        nodes: &mut u64,
+        budget: u64,
+    ) {
+        if sets.iter().any(|s| s.is_empty()) {
+            return;
+        }
+        if row == 7 {
+            for &a in &sets[0] {
+                for &b in &sets[1] {
+                    for &c in &sets[2] {
+                        found
+                            .entry([cols[0][a][7], cols[1][b][7], cols[2][c][7]])
+                            .or_insert([a, b, c]);
+                    }
+                }
+            }
+            return;
+        }
+        let buckets = bucket_by_row(sets, cols, row);
+        for (&x, asub) in &buckets[0] {
+            for (&y, bsub) in &buckets[1] {
+                for (&z, csub) in &buckets[2] {
+                    if *nodes >= budget {
+                        return;
+                    }
+                    if self.trigrams.ok(x, y, z) {
+                        *nodes += 1;
+                        self.dfs(row + 1, &[asub.clone(), bsub.clone(), csub.clone()], cols, found, nodes, budget);
+                    }
+                }
+            }
+        }
+    }
+
+    /// As [`Self::dfs`] but corners are fixed, so surviving words are fully
+    /// determined at row 7; record every `(a, b, c)` index triple (no dedupe).
+    fn collect(
+        &self,
+        row: usize,
+        sets: &[Vec<usize>; 3],
+        cols: &[&Vec<Vec<u8>>; 3],
+        out: &mut Vec<[usize; 3]>,
+        nodes: &mut u64,
+        budget: u64,
+    ) {
+        if sets.iter().any(|s| s.is_empty()) {
+            return;
+        }
+        if row == 7 {
+            for &a in &sets[0] {
+                for &b in &sets[1] {
+                    for &c in &sets[2] {
+                        out.push([a, b, c]);
+                    }
+                }
+            }
+            return;
+        }
+        let buckets = bucket_by_row(sets, cols, row);
+        for (&x, asub) in &buckets[0] {
+            for (&y, bsub) in &buckets[1] {
+                for (&z, csub) in &buckets[2] {
+                    if *nodes >= budget {
+                        return;
+                    }
+                    if self.trigrams.ok(x, y, z) {
+                        *nodes += 1;
+                        self.collect(row + 1, &[asub.clone(), bsub.clone(), csub.clone()], cols, out, nodes, budget);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Bucket each of the three column index-sets by the words' letter at `row`.
+fn bucket_by_row(
+    sets: &[Vec<usize>; 3],
+    cols: &[&Vec<Vec<u8>>; 3],
+    row: usize,
+) -> [HashMap<u8, Vec<usize>>; 3] {
+    std::array::from_fn(|i| {
+        let mut by: HashMap<u8, Vec<usize>> = HashMap::new();
+        for &w in &sets[i] {
+            by.entry(cols[i][w][row]).or_default().push(w);
+        }
+        by
+    })
+}
+
 /// A maximal occupancy run of length ≥2 on the board: `dir` is 'H' or 'V',
 /// `(row, col)` its first cell, `word` its letters in reading order.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -363,6 +563,87 @@ mod tests {
         let slab = toy_slab_multi();
         // X..P pairs only with an all-A or all-B right word; foot S does not exist.
         assert!(slab.blocks_for_corners(b'X', b'Y', b'P', b'S', 1_000_000).is_empty());
+    }
+
+    #[test]
+    fn trigrams_recognise_three_letter_words_and_ignore_others() {
+        let t = Trigrams::from_words(&["CAT", "DOG", "AAH", "AA", "QUEY", ""]);
+        assert!(t.ok(b'C', b'A', b'T'));
+        assert!(t.ok(b'D', b'O', b'G'));
+        assert!(t.ok(b'A', b'A', b'H'));
+        assert!(!t.ok(b'C', b'A', b'B'), "CAB not in this toy list");
+        assert!(!t.ok(b'A', b'A', b'A'), "AA is length 2, not a trigram");
+        assert!(!t.ok(b'Q', b'U', b'E'), "QUEY is length 4, not a trigram");
+        assert!(!t.ok(b'T', b'A', b'C'), "trigrams are directional");
+    }
+
+    /// Toy triple-slab: tops (X,Y,Z) across three columns; the only valid trigrams
+    /// are AAA and BBB, so the three columns can co-exist iff their whole interior
+    /// agrees (all-A or all-B). Distinct foot letters ride along per column.
+    fn toy_triple() -> TripleSlab {
+        let trigrams = Trigrams::from_words(&["AAA", "BBB"]);
+        let words8 = vec![
+            w("XAAAAAAP"), // col0 top X, interior AAAAAA, foot P
+            w("XBBBBBBQ"), // col0 top X, interior BBBBBB, foot Q
+            w("YAAAAAAR"), // col1 top Y, interior AAAAAA, foot R
+            w("YBBBBBBS"), // col1 top Y, interior BBBBBB, foot S
+            w("ZAAAAAAT"), // col2 top Z, interior AAAAAA, foot T
+            w("ZBBBBBBU"), // col2 top Z, interior BBBBBB, foot U
+            w("WAAAAAAV"), // decoy: wrong first letter, never selected
+        ];
+        TripleSlab::new(&words8, trigrams)
+    }
+
+    #[test]
+    fn triple_kernel_pairs_only_trigram_consistent_interiors() {
+        let slab = toy_triple();
+        let mut feet = slab.feet_for_top([b'X', b'Y', b'Z'], 1_000_000);
+        feet.sort();
+        // AAAAAA columns → (P,R,T); BBBBBB → (Q,S,U); mixed interiors rejected.
+        assert_eq!(feet, vec![[b'P', b'R', b'T'], [b'Q', b'S', b'U']]);
+    }
+
+    #[test]
+    fn triple_kernel_blocks_for_corners_returns_concrete_words() {
+        let slab = toy_triple();
+        let blocks = slab.blocks_for_corners([b'X', b'Y', b'Z'], [b'P', b'R', b'T'], 1_000_000);
+        assert_eq!(blocks.len(), 1, "only the all-A interior reaches these feet");
+        assert_eq!(blocks[0].words[0], w("XAAAAAAP"));
+        assert_eq!(blocks[0].words[1], w("YAAAAAAR"));
+        assert_eq!(blocks[0].words[2], w("ZAAAAAAT"));
+        assert_eq!(blocks[0].feet, [b'P', b'R', b'T']);
+    }
+
+    /// Two distinct interiors reaching the SAME corners — the multiset freedom the
+    /// closure exploits. Tops (X,Y,Z), feet (P,R,T) reachable by all-A and all-B.
+    fn toy_triple_multi() -> TripleSlab {
+        let trigrams = Trigrams::from_words(&["AAA", "BBB"]);
+        let words8 = vec![
+            w("XAAAAAAP"),
+            w("YAAAAAAR"),
+            w("ZAAAAAAT"),
+            w("XBBBBBBP"),
+            w("YBBBBBBR"),
+            w("ZBBBBBBT"),
+        ];
+        TripleSlab::new(&words8, trigrams)
+    }
+
+    #[test]
+    fn triple_blocks_for_corners_enumerates_all_interiors() {
+        let slab = toy_triple_multi();
+        let mut blocks = slab.blocks_for_corners([b'X', b'Y', b'Z'], [b'P', b'R', b'T'], 1_000_000);
+        blocks.sort_by(|a, b| a.words[0].cmp(&b.words[0]));
+        assert_eq!(blocks.len(), 2, "two interior fillings reach these corners");
+        assert_eq!(blocks[0].words[0], w("XAAAAAAP"));
+        assert_eq!(blocks[1].words[0], w("XBBBBBBP"));
+    }
+
+    #[test]
+    fn triple_blocks_for_corners_rejects_unreachable_feet() {
+        let slab = toy_triple_multi();
+        // foot S does not exist on the col-1 (Y) words here.
+        assert!(slab.blocks_for_corners([b'X', b'Y', b'Z'], [b'P', b'S', b'T'], 1_000_000).is_empty());
     }
 
     fn put(grid: &mut [[u8; 15]; 15], dir: char, r: usize, c: usize, s: &str) {

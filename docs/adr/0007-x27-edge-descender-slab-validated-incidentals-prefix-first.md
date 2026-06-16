@@ -63,3 +63,24 @@ descenders > 14 plays).
   dict-check incidental runs instead. A run that is not a CSW21 word is a rejection, not a bug.
 - If the prefix is constructible but never closes the bag, the finding is "the ×27 core exists but
   does not finalise into a perfect game" — a real, publishable negative on the perfect-game claim.
+
+## Amendment (research/0027): the 3-wide kernel, and adjacency as a *lever* not a cost
+
+The "minimum-adjacency" decision above (two pairs + four singles) treated descender adjacency as
+a pure tax to minimise. research/0027 shows it is also a **layout lever**. A **Descender triple**
+— three consecutive top columns whose six interior rows are valid 3-letter incidentals — is the
+3-wide generalisation of the 2×8 pair kernel, and was the explicitly out-of-scope piece of the
+minimum-adjacency stance. It is now **implemented**: `x27::Trigrams` (the 26×26×26 analogue of
+`Bigrams`) and `x27::TripleSlab` (`feet_for_top` / `blocks_for_corners`, same budgeted DFS shape
+as `Slab`, branching over trigram-valid letter triples). The new transient gate is the **row-0
+triple trigram**: outer-first play order lays the two outer columns then the middle one, which
+forms the row-0 run from the fill's three letters at the triple columns before the fill exists —
+so those three fill letters must be a valid CSW21 trigram (the 3-letter generalisation of the
+0024 row-0 pair-top bigram gate).
+
+Crucially, the triple's value was *not* its incidentals. A triple **absorbs a freed separator**:
+it lets one half carry only one separator, freeing a separator for col 1 or col 2 — columns the
+0026 layouts forced to be a descender pair (and thus a fill bigram gate). That admits the
+dictionary's top fill `OXYPHENBUTAZONE` (UB 1508), barred by 0026's `XY` bigram gate, lifting the
+sequence-legal ×27+×9 record **2783 → 2832**. Code: `src/bin/spike_x27_triple.rs`; oracle
+`docs/research/0027.wl` (PASS). So adjacency layout is now a search dimension, not a fixed minimum.
