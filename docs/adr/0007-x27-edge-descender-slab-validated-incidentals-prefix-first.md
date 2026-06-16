@@ -84,3 +84,12 @@ it lets one half carry only one separator, freeing a separator for col 1 or col 
 dictionary's top fill `OXYPHENBUTAZONE` (UB 1508), barred by 0026's `XY` bigram gate, lifting the
 sequence-legal ×27+×9 record **2783 → 2832**. Code: `src/bin/spike_x27_triple.rs`; oracle
 `docs/research/0027.wl` (PASS). So adjacency layout is now a search dimension, not a fixed minimum.
+
+research/0028 then swept the *whole* adjacency space at once — all C(10,2)=45 separator placements
+({3,11}⊆sep + 2 free), with 0, 1, or 2 triples — in `src/bin/spike_x27_struct.rs`. **Two triples**
+(`{4,5,6}` and `{8,9,10}`, the only two 3-runs) reach **2837** (oracle `docs/research/0028.wl`,
+PASS). This also bounds the lever: given `{3,11}⊆sep`, the longest run is 3, so no 4-wide kernel is
+reachable (it would cost a DL worth 27·value, unrepayable), and at most two triples exist. The fill
+is already the dictionary maximum (1508), so 2837 is the ceiling of the descender-structure lever at
+these bounds; the remaining open levers are play-order (left-to-right triples score embedded bigrams
+too) and incidental *scoring* / closure rigour.

@@ -183,6 +183,11 @@ Like the pair, its **row 0** is a transient: when the middle descender lands it 
 3-letter run from the **fill's** letters at the triple columns *before* the fill exists, so those
 three fill letters must be a valid CSW21 trigram — the **row-0 triple-top trigram gate**, the
 3-letter generalisation of the row-0 pair-top bigram gate.
+Given `{3,11}⊆sep`, the only two possible 3-runs are left `{4,5,6}` and right `{8,9,10}`, so a
+build admits **at most two triples** (research/0028 takes both, reaching 2837) and **no** 4-wide
+run (which would cost a row-0 DL worth 27·value). With the fill already at the dictionary maximum,
+this bounds the **descender-structure lever**: the open frontier is play order (a left-to-right
+triple scores its embedded column bigrams *and* trigrams) and incidental *scoring*, not wider blocks.
 
 **Incidental word**:
 A word formed *perpendicular to a play by adjacency*, not the play's main word — the thing
