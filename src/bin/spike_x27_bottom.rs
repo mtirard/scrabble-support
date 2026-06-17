@@ -944,6 +944,13 @@ fn score_and_report(
         total += v;
         lines.push((label.clone(), v));
     }
+    // End-of-game rack bonus: laying the 98th tile empties our rack, so we add the
+    // face value of the two tiles left on the opponent's rack — exactly BAG minus
+    // the placed letters (a placed blank scores 0, so leaving both blanks unplaced
+    // would forfeit this term). Vanilla single-count, no doubling.
+    let rack = board.rack_bonus(&blanked);
+    total += rack;
+    lines.push(("END-GAME RACK BONUS (unplaced opp. tiles)".to_string(), rack));
 
     let mut r = String::new();
     let blanks: usize = blanked.len();

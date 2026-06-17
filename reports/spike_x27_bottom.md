@@ -41,7 +41,8 @@ FINISH row 0  : BRACHYPINAKOIDS  ×9   build PINAKOID (cols 6..13) seed col 11
   P** top-seed desc col 11                     = 80
   P** ×3 build  cols 6..13                     = 95
   P** ×9 FINISH                                = 365
-  14-PLAY PERFECT-GAME TOTAL                   = 2916
+  END-GAME RACK BONUS (unplaced opp. tiles)    = 5
+  14-PLAY PERFECT-GAME TOTAL                   = 2921
 
 
-=== BEST bottom-edge ×27+×9 perfect game found: 2916 (top-edge record 2867) ===
+=== BEST bottom-edge ×27+×9 perfect game found: 2921 (top-edge record 2867) ===

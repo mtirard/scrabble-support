@@ -278,6 +278,21 @@ impl Board {
     pub fn score_all(&self, plays: &[Play], blanked: &HashSet<TileId>) -> u32 {
         plays.iter().map(|p| p.play_score(&self.prem, blanked)).sum()
     }
+
+    /// End-of-game rack bonus: the face value of the bag tiles *not* placed on
+    /// this board, which the out-player adds to their score (vanilla rules; see
+    /// [`crate::words::rack_bonus_from_placed`]). Blank tiles (ids in `blanked`)
+    /// are excluded from the placed count — a placed blank consumed no bag letter,
+    /// and an unplaced blank scores 0.
+    pub fn rack_bonus(&self, blanked: &HashSet<TileId>) -> u32 {
+        let mut placed = [0u8; 26];
+        for (id, ch) in self.tiles() {
+            if !blanked.contains(&id) {
+                placed[crate::words::li(ch)] += 1;
+            }
+        }
+        crate::words::rack_bonus_from_placed(&placed)
+    }
 }
 
 #[cfg(test)]
@@ -286,6 +301,21 @@ mod tests {
 
     fn w(s: &str) -> Vec<u8> {
         s.bytes().collect()
+    }
+
+    // ---- end-of-game rack bonus ----
+
+    #[test]
+    fn rack_bonus_blanked_tile_not_counted_as_placed() {
+        // QI: Q is value 10. With Q laid as a real tile it leaves the bag's
+        // single Q "placed"; blanking it returns that Q to the unplaced pool, so
+        // the bonus rises by exactly VALUES[Q] = 10.
+        let mut b = Board::standard();
+        b.lay('H', 7, 7, &w("QI")).unwrap();
+        let q_id = b.id_at(7, 7).unwrap();
+        let none = HashSet::new();
+        let blanked: HashSet<TileId> = [q_id].into_iter().collect();
+        assert_eq!(b.rack_bonus(&blanked) - b.rack_bonus(&none), crate::words::VALUES[li(b'Q')]);
     }
 
     // ---- tile identity / blanks ----

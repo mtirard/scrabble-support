@@ -44,6 +44,23 @@ pub fn fits_in_bag(w: &str) -> bool {
         .all(|(i, &c)| c as u32 <= BAG[i] as u32 + BLANKS)
 }
 
+/// End-of-game rack bonus: the face value of the bag *letter* tiles left
+/// unplaced when the game ends. `placed` is the per-letter count of bag letters
+/// actually laid on the board, **blanks excluded** — a placed blank consumed no
+/// bag letter (it scores 0 in its slot), and an unplaced blank scores 0 in the
+/// rack. So the unplaced multiset is `BAG − placed` per letter, and the bonus is
+/// `Σ unplaced[L] · VALUES[L]`.
+///
+/// Vanilla (WESPA/CSW, NASPA/TWL) rules: the out-player adds this **once**; there
+/// is no doubling (the "doubled" intuition is the score-*margin* swing, not a
+/// rule). A perfect game lays 98 tiles from a 100-tile bag, so when both blanks
+/// are placed exactly two real letters remain and this is their face-value sum.
+pub fn rack_bonus_from_placed(placed: &[u8; 26]) -> u32 {
+    (0..26)
+        .map(|i| u32::from(BAG[i].saturating_sub(placed[i])) * VALUES[i])
+        .sum()
+}
+
 /// CSW21 words bucketed by length, pre-filtered to `fits_in_bag`.
 pub struct WordList {
     by_len: HashMap<usize, Vec<String>>,
@@ -84,5 +101,47 @@ impl WordList {
             .iter()
             .map(|&n| (n, self.of_len(n).iter().map(|w| w.as_bytes().to_vec()).collect()))
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Both blanks placed and *all 98 real letters* laid ⇒ the 2 unplaced tiles
+    /// are the blanks, which score 0. `placed == BAG`, so the bonus is 0.
+    #[test]
+    fn all_real_letters_placed_unplaced_are_blanks_scores_zero() {
+        assert_eq!(rack_bonus_from_placed(&BAG), 0);
+    }
+
+    /// Leaving two high tiles (one Q, one Z) unplaced ⇒ their face values sum.
+    /// VALUES[Q]=10, VALUES[Z]=10 ⇒ 20.
+    #[test]
+    fn two_high_letters_unplaced_sum_their_face_values() {
+        let mut placed = BAG;
+        placed[li(b'Q')] -= 1;
+        placed[li(b'Z')] -= 1;
+        assert_eq!(rack_bonus_from_placed(&placed), 20);
+    }
+
+    /// The realised 2916 board leaves exactly one `T` (1) and one `W` (4)
+    /// unplaced ⇒ a rack bonus of 5. Anchors the general `BAG − placed`
+    /// arithmetic to the record board's actual leftover multiset.
+    #[test]
+    fn record_board_leftovers_are_t_and_w() {
+        let mut placed = BAG;
+        placed[li(b'T')] -= 1;
+        placed[li(b'W')] -= 1;
+        assert_eq!(rack_bonus_from_placed(&placed), 5);
+        assert_eq!(VALUES[li(b'T')] + VALUES[li(b'W')], 5);
+    }
+
+    /// Empty board ⇒ nothing placed ⇒ the whole bag is "unplaced". Sanity check
+    /// on the multiset arithmetic: it equals Σ BAG[L]·VALUES[L].
+    #[test]
+    fn nothing_placed_sums_the_whole_bag() {
+        let whole: u32 = (0..26).map(|i| u32::from(BAG[i]) * VALUES[i]).sum();
+        assert_eq!(rack_bonus_from_placed(&[0u8; 26]), whole);
     }
 }

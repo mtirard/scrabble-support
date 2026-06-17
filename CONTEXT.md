@@ -218,9 +218,24 @@ with spine `QUARTERMASTERS` and the same maxed fill `OXYPHENBUTAZONE`, lifting t
 `Slab`/`TripleSlab` kernels unchanged via the **reversed-word-slice trick** (feed them
 `rev8={reverse(w)}`, place `D=rev(R)`); only the board geometry flips (fill→row 14, finish→row 0,
 descenders→rows 7..14, incidental rows→8..14). Kernel gate `x27::pair_rows_ok_bottom` (positions
-1..=7). The remaining open levers are **more incidental cross-words** (under the settled sequential
-scoring model — e.g. wider left-to-right runs scoring a bigram + trigram + … per row) and closure
-rigour. Incidental *scoring* is settled real Scrabble, not an open model question.
+1..=7). Incidental *scoring* is settled real Scrabble, not an open model question. The **wider-run**
+incidental lever is now closed (research/0031): a width-4 run scores a tetragram per row but forces
+freeing a row-14 DL (cost 81 / 270), and the freed-DL sweep beats nothing — **2916 stands**, the
+incidental-structure lever bottoms out there (`x27::QuadSlab`/`Tetragrams`/`quad_rows_ok_bottom`
+TDD'd; `src/bin/spike_x27_quad.rs`; oracle `docs/research/0031.wl`). Remaining open levers: the
+**end-game rack bonus** (above) and closure rigour.
+The board score is **2916**; with the **end-game rack bonus** (below) the corrected total is **2921**.
+
+**End-game rack bonus** (ADR-0009):
+A perfect game lays 98 of the bag's 100 tiles, so **2 tiles are always left unplaced** — the
+opponent's end-game rack. Laying the 98th tile empties our rack (bag empty), so under real
+Scrabble the out-player (us) adds the **face value** of those 2 leftover tiles: vanilla
+**single-count** `+Σ unplaced`, *not* doubled (the "doubling" intuition is the score-margin
+swing, not a rule). The leftovers are exactly `BAG` minus the placed letters; a **blank** scores
+0, so a non-zero bonus needs both blanks *placed*. It is a **whole-game** term — `Board::rack_bonus`
+fed by `words::rack_bonus_from_placed`, added in `score_and_report`, never inside `word_score`.
+Small as a *lever* (forfeiting a high tile's premium board value dwarfs its ×1 face bonus), but a
+**correctness** term: on the 2916 board the leftovers are one `T` + one `W` ⇒ **+5 ⇒ 2921 total**.
 
 **Incidental word**:
 A word formed *perpendicular to a play by adjacency*, not the play's main word — the thing

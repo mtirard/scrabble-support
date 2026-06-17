@@ -118,6 +118,34 @@ sepStr = First@StringCases[layLine, "seps [" ~~ s : Except["]"] .. ~~ "]" :> s];
 seps = FromDigits /@ StringCases[sepStr, DigitCharacter ..];
 Print["separators (0-idx): ", seps, "  {3,11} subset: ", SubsetQ[seps, {3, 11}]];
 
+(* (e) end-game rack bonus + total arithmetic (ADR-0009). The oracle independently
+   recomputes the bonus — the face value of the bag tiles NOT placed — and checks the
+   reported total equals the sum of its component score lines INCLUDING that bonus.
+   A blank consumed no bag letter, so the placed multiset EXCLUDES blank cells; the
+   unplaced multiset is bag - placed, and the bonus sums its face values (vanilla
+   single-count, no doubling). Blanks left unplaced would add 0. *)
+value = AssociationThread[CharacterRange["A", "Z"] ->
+   {1,3,3,2,1,4,2,4,1,8,5,1,3,1,1,3,10,1,1,1,1,4,4,8,4,10}];
+realLetters = Pick[Flatten[up], MapThread[#1 && ! #2 &, {Flatten[occ], Flatten[blankMask]}]];
+placedCounts = Counts[realLetters];
+unplaced = AssociationMap[bag[#] - Lookup[placedCounts, #, 0] &, Keys[bag]];
+unplacedOk = AllTrue[Values[unplaced], # >= 0 &];   (* placed never exceeds the bag *)
+rackBonus = Total[KeyValueMap[#2*value[#1] &, unplaced]];
+Print["unplaced letters (bag - placed, blanks excluded): ",
+   Select[unplaced, # > 0 &], "  rack bonus = ", rackBonus];
+
+valueOf[l_] := FromDigits[StringTrim[Last[StringSplit[l, "="]]]];
+scoreLines = Select[lines, StringMatchQ[#, RegularExpression["^\\s+\\S.*=\\s+\\d+\\s*$"]] &];
+totalLine = First@Select[scoreLines, StringContainsQ[#, "TOTAL"] &];
+rackLine = First@Select[scoreLines, StringContainsQ[#, "RACK"] &];
+reportedTotal = valueOf[totalLine];
+reportedRack = valueOf[rackLine];
+componentSum = Total[valueOf /@ Select[scoreLines, ! StringContainsQ[#, "TOTAL"] &]];
+scoreOk = (reportedRack == rackBonus) && (componentSum == reportedTotal) && unplacedOk;
+Print["reported total: ", reportedTotal, "  Σ components (incl. rack): ", componentSum,
+   "  reported rack: ", reportedRack, "  independent rack: ", rackBonus,
+   "  arithmetic ok: ", scoreOk];
+
 (* (d) the fill is on row 14, the finish on row 0 — confirm the directional flip. *)
 fillRow = StringJoin[up[[15]]];
 finishRow = StringJoin[up[[1]]];
@@ -128,9 +156,9 @@ edgesOk = TrueQ[dict[fillRow]] && TrueQ[dict[finishRow]];
 Print[If[
   bad === {} && badTops === {} && badTripTops === {} && badInterior === {}
    && badOrderBigrams === {} && placed == 98 && nBlank <= 2 && deficit == nBlank
-   && buildOk && edgesOk && SubsetQ[seps, {3, 11}],
+   && buildOk && edgesOk && SubsetQ[seps, {3, 11}] && scoreOk,
   "PASS: SEQUENCE-LEGAL bottom-edge ×27+×9 perfect game (fill on row 14 / finish on \
 row 0; per-triple order transients ok — trigram gates at rows 8..14 + any \
 left-to-right/right-to-left bigram rows; both row-14 DLs fill-new, <=2 blanks vs \
-standard bag)",
+standard bag; total = Σ components + end-game rack bonus)",
   "FAIL"]];

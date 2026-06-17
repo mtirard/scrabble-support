@@ -19,6 +19,7 @@ A perfect game's total decomposes as
 Total = 700                                   (14 × 50 bingo)
       + Σ_new (val × letter-mult) × word-mult  (premium uplift on the ~fixed 98-tile bag)
       + Σ_reuse  face value                    (the reuse term)
+      + Σ_unplaced  face value                 (end-game rack bonus; ADR-0009)
 ```
 
 The 98 *new* tiles are ~the whole bag, so the base tile-value sum is near-constant across
@@ -29,6 +30,14 @@ tile on a premium, crossed by several later words, is counted once against the b
 out many times. Reuse also begets **longer words** (more new tiles under one word-mult) and
 **word-mult stacking** (one word spanning two DW/TW → ×4/×6/×9). ADR-0002's "exactly one
 overlap, length `K+1`, tree only" caps precisely these three levers; widening unlocks them.
+
+The **fourth term** is the real end-of-game rack bonus (ADR-0009): laying the 98th tile
+empties our rack while the bag is empty, so the out-player adds the face value of the two
+tiles still on the opponent's rack — exactly `BAG` minus the placed letters. It is a
+*whole-game* term (assembled in `score_and_report`, not in `word_score`), small in practice
+(forfeiting a high tile's premium board value dwarfs its ×1 face bonus), and zero for any
+blank left unplaced. On the 2916 record the leftovers are one `T` + one `W` ⇒ **+5**, so the
+corrected total is **2921**. Vanilla single-count, no doubling (see `words::rack_bonus_from_placed`).
 
 ## Decision: the clean crossing family
 
