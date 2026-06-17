@@ -271,6 +271,41 @@ descender → build → finish, and when the build lands, row 14's maximal run *
 build, so it must be a valid CSW21 word — yet the finish then subsumes it into one 15-run, hiding
 it from the final board. Gate it exactly as the row-0 pair tops are gated.
 
+### Two-player draw games (the new direction, ADR-0010)
+
+**Player**:
+One of the two alternating sides of a vanilla 2-player game. Strict alternation maps onto the
+existing 14-play schedule: **P1** plays the odd plays (1,3,…,13), **P2** the even (2,4,…,14). A
+**Player**'s score is the sum of *their own* plays — main word plus the **Incidental words** they
+personally lay that turn (so it inherits the play-order dependence of research/0029). Not a new
+geometry; the colouring lives entirely in the **Schedule**.
+
+**Out-player**:
+The player who lays the 98th (final) tile and empties their rack with the bag empty — always
+**P2**, since play 14 is even. Per ADR-0009 the out-player banks the **face value of the other
+player's 2 rack-leftover tiles** (P1 draws the bag's last 2 on play 13 and never plays them).
+This is the sole source of score *asymmetry* between otherwise-symmetric sides.
+
+**Play-sum**:
+A **Player**'s score *from their own plays* on the single shared board — the sum of the
+seven turn-scores (main word + that turn's **Incidental words**) that player laid. Not a
+separate board; just the partition of the 14 turn-scores by parity. `final(P1) = playSum(P1)`;
+`final(P2) = playSum(P2) + rackBonus`.
+
+**Draw**:
+A perfect game whose **final** scores are equal: `final(P1) = final(P2)`. Because the
+**Out-player** (P2) collects the rack bonus, equal finals means P1's **Play-sum** must exceed
+P2's by exactly that bonus: `playSum(P1) = playSum(P2) + rackBonus`. _Avoid_: "tie",
+"balanced game".
+
+**Drawn-game score** (the new objective):
+The common final score of a **Draw**. The new search **maximises** it over *perfect* games
+(ADR-0010 keeps `m=14, K=7` — a draw is an *added* constraint, never a relaxation) subject to
+the draw being satisfiable by an *alternating* **Schedule** of a **Reachable support** — a
+*constrained* maximum, strictly no easier than the unconstrained total-score record (2921).
+Feasibility gate: a draw needs `(Σ turn-scores) + rackBonus` **even**, else no schedule can
+split the board evenly and the geometry is parity-locked out.
+
 ## Relationships
 
 - A **Perfect support** is the disjoint union of exactly $m$ **Plays** (a partition of its cells).
