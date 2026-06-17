@@ -150,3 +150,23 @@ asserts a bigram play order at positions 1..=7 (the bottom mirror of `pair_rows_
 are **more incidental cross-words** (under the settled sequential model — e.g. wider left-to-right
 runs that score a bigram + trigram + … per row) and closure rigour. Incidental *scoring* itself is
 settled (see the scoring note up top), not an open model question.
+
+## Amendment (research/0031): the width-4 run is a clean negative, 2916 stands
+
+The "wider left-to-right runs" lever above is now **resolved negatively**. A width-4 descender
+run forms a **tetragram** incidental per row on top of the width-3 bigram+trigram, but 4
+consecutive descender columns force **freeing** one of the two row-14 DLs (cols 3, 11) — the
+fill then reuses that foot and forfeits its DL premium (cost `27·val(P)=81` for col 3,
+`27·val(Z)=270` for col 11 on the maxed fill). The freed-DL sweep `src/bin/spike_x27_quad.rs`
+(70 width-4 layouts, exactly one of {3,11} freed, seeded at 2916) finds **no** width-4 game
+beating 2916: 234,352 closure attempts, **1** width-4 board closes at all (≤2916). The
+tetragram constraint is brutal — a 4-letter CSW21 word stacked validly down 6 interior rows of
+four adjacent descenders with spine-matching feet that also balances the bag is vanishingly
+rare — and the forfeited DL is never repaid. New machinery (TDD'd, 21 `x27` tests): `Tetragrams`,
+`QuadSlab`, `quad_rows_ok_bottom`, `trigram_rows_ok_bottom`, and `best_run_order` (simulates all
+play-order permutations, picks the highest-scoring sequence-legal one). Oracle
+`docs/research/0031.wl` (PASS) confirms the freed-DL costs and that the negative is driven
+downstream, not by the (permissive) fill quad-gate. **The incidental-structure lever bottoms out
+at 2916.** The remaining open levers are the **end-of-game rack-tile bonus** (a genuinely
+missing scoring term — a perfect game leaves 2 of the bag's 100 tiles unplaced, which add to the
+out-player's score; handed off separately) and closure rigour.
