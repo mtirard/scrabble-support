@@ -57,3 +57,36 @@ optimum lives on a **different** geometry. Which geometry wins is the open empir
   legal schedule is the natural lever for *hitting* a draw on a fixed geometry.
 - No change to geometry, reachability, the witness-finder, or the fill machinery — the new
   constraint lives entirely in the **Schedule** and its induced 2-colouring.
+
+## Addendum (2026-06-17): the dominance gate kills ×27/×9 — concentration is anti-draw
+
+The parity gate above is necessary but weak. A **strictly stronger, dispositive** necessary
+condition: a draw needs the 14 play-scores to partition into two equal halves, so
+
+```
+max_single_play ≤ total / 2
+```
+
+— if one play alone exceeds half the total, the player forced to lay it is already past `total/2`
+and **no** schedule, reordering, or parity trick can balance the game. This is not parity; it is
+the equipartition lower bound (`max ≤ sum/2`).
+
+**The ×27 record fails it outright.** On the 2921 board the per-play scores are
+`[70,128,76,62,94,72,106,70,63,127, 1508, 80,95,365]`. The ×27 FILL play alone scores **1508**;
+`total/2 = 1460.5`. The other 13 plays sum to 1413 < 1508. The fill-player wins by ≥ 95 on *every*
+schedule. The ×27 bottom-edge geometry **cannot draw by construction** — so the handoff's v1/v2
+schedule search over the `spike_x27_*` enumeration is chasing a draw on disqualified geometry and
+was not built.
+
+**Generalisation — the two objectives oppose.** ×27 and ×9 are *point-concentration* levers: their
+entire value is funnelling one word through three triple-words into a single monster play.
+Concentration is exactly what equipartition forbids. So "highest-scoring perfect drawn game" is
+**not** "take the max-total record and split it" — it is a genuinely different optimisation:
+
+> maximise `total` subject to the play multiset being two-way equipartitionable (plus a legal
+> alternating schedule and even total). The drawn score is then `total/2`.
+
+The binding lever is **balance**, not multiplier-stacking, and the concentration geometries are
+**excluded, not merely suboptimal**. The drawn-game optimum lives on a *balanced* geometry (no
+play near half the total) — re-aim the search there (pinwheel / symmetric multi-seed families),
+not at the ×27/×9 record boards.
