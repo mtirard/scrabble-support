@@ -218,13 +218,19 @@ with spine `QUARTERMASTERS` and the same maxed fill `OXYPHENBUTAZONE`, lifting t
 `Slab`/`TripleSlab` kernels unchanged via the **reversed-word-slice trick** (feed them
 `rev8={reverse(w)}`, place `D=rev(R)`); only the board geometry flips (fill→row 14, finish→row 0,
 descenders→rows 7..14, incidental rows→8..14). Kernel gate `x27::pair_rows_ok_bottom` (positions
-1..=7). The remaining open levers are first-class **incidental scoring** (the ADR-0004 seam) and
-closure rigour.
+1..=7). The remaining open levers are **more incidental cross-words** (under the settled sequential
+scoring model — e.g. wider left-to-right runs scoring a bigram + trigram + … per row) and closure
+rigour. Incidental *scoring* is settled real Scrabble, not an open model question.
 
 **Incidental word**:
 A word formed *perpendicular to a play by adjacency*, not the play's main word — the thing
-ADR-0004 deferred. The ×27 family is the first to admit them. V1 **validates** every incidental
-(each maximal run $\ge 2$ must be in CSW21) but does **not score** it (ADR-0007). _Avoid_:
+ADR-0004 deferred *generating* in the clean-crossing family. The ×27 family is the first to admit
+them, and it both **validates** every incidental (each maximal run $\ge 2$ must be in CSW21) **and
+scores** it. Scoring is ordinary sequential Scrabble: each turn scores the word laid plus every
+cross-word its new tiles form, so a tile contributes face value to every word it helps form, on
+the turn that word is laid (a descender foot scores both in its incidental and again when the ×27
+fill reuses it). This is settled — *not* a double-count and *not* a deferred ADR-0004 seam (the V1
+"validate-but-don't-score" stance was lifted in research/0029; see ADR-0007). _Avoid_:
 "cross-word" (ambiguous with a clean **Overlap**).
 A **Descender pair**'s incidentals span rows **0–6**: rows 1–6 are gated by the 2×8 block
 kernel, but **row 0** (the two adjacent tops) is *not* a final-board maximal run (the ×27 fill

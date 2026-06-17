@@ -117,13 +117,16 @@ spine endpoint at position 0 is excluded). `pair_rows_ok_bottom(D_a, D_b)` equal
 The 2916 winner's triple is outer-first, so play order contributes nothing here — but the
 machinery is in place for any bottom layout where a bigram order is both legal and richer.
 
-## Why this isn't double-counting (it is, consistently)
+## Why every incidental legitimately scores (it's real Scrabble)
 
-As in 0024–0029, the row-14 (and any bigram-order) incidentals are scored **twice** — once
-as the transient 2/3-letter word played before the fill, once inside the 15-letter fill —
-the project's standing sequence-legal scoring model (each *played* word scores when laid).
-The row-14 transients are legitimate played words formed by the descenders before the fill
-exists, so they score. A single-count model remains the deferred ADR-0004 seam.
+This is ordinary sequential Scrabble scoring, not a double-count to apologise for. Each
+*turn* scores the word laid plus every cross-word the turn's new tiles form with tiles
+already on the board, so one physical tile contributes its face value to every word it
+helps form, on the turn that word is laid. The row-14 incidentals are real played words —
+formed by the descenders' feet before the fill exists — so they score; the fill then
+scores those same feet again inside its 15-letter ×27 word when it is laid across them.
+Counting a foot in both turns is exactly what Scrabble does. There is no deferred
+"single-count" model and nothing to net out — the scoring is settled and correct.
 
 ## Verification
 
@@ -151,8 +154,10 @@ they were swept and none beat 2916. As before every improvement rides the single
 
 ## What's left (deferred levers, in impact order)
 
-1. **First-class incidental scoring** (the ADR-0004 seam) — replace the transient + fill
-   double count with one model. Now the largest remaining structural question.
+1. **More incidental cross-words** — under the settled sequential scoring model, build
+   boards + play orders that form *more* valid incidentals (e.g. a width-*k* descender run
+   laid left-to-right scores a bigram + trigram + … + *k*-gram per row). This is the live
+   scoring lever; incidental scoring itself is settled, not a deferred model question.
 2. **Rigour** — a proven `OTHER12_UB` and score-optimal closure (out of scope per the
    project's stated priorities).
 3. **Other edge/orientation flips** — the four D4 images of the bottom-×27 are isomorphic

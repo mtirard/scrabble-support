@@ -2,7 +2,14 @@
 status: accepted (partially reopens ADR-0004)
 ---
 
-# The ×27 edge: a descender-slab family with validated (unscored) incidental words, prefix-first
+# The ×27 edge: a descender-slab family with validated, sequentially-scored incidental words, prefix-first
+
+> **Scoring note (settled, see the research/0029 amendment).** The V1 decision below
+> *deferred* incidental scoring; the research line (0027–0030) lifted that deferral.
+> Incidentals **score** as ordinary sequential Scrabble plays — each turn scores the word
+> laid plus every cross-word the turn's new tiles form, so a descender foot reused by the
+> ×27 fill legitimately scores in both its own turn and the fill's. This is settled real
+> Scrabble, **not** a deferred "single-count" model or an open ADR-0004 seam.
 
 A **×27 edge** scores word-multiplier ×27 by newly covering all three triple-word squares of an
 edge line (both corners + mid-edge) with one 15-letter play. We pursue it as a feasibility
@@ -107,9 +114,11 @@ is order-independent), re-scored in the best feasible order per triple, outer-fi
 so the record can only rise. `src/bin/spike_x27_order.rs` sweeps the 36 triple-bearing layouts
 (0-triple layouts are unaffected, ≤2783) seeded at 2837 and takes the right triple `{8,9,10}`
 left-to-right (`(8,9)` = `UT NE DA OK AW BO LO`), lifting the sequence-legal record to **2867**
-(oracle `docs/research/0029.wl`, PASS). The remaining open levers are the **×27 bottom edge** (the
-directional-word asymmetry of a vertical flip — a different descender dictionary slice) and
-incidental-scoring / closure rigour.
+(oracle `docs/research/0029.wl`, PASS). This amendment also *settles* incidental scoring: the
+left-to-right bigrams are real played words and score, exactly as the fill later scores the same
+tops — sequential Scrabble, not a double-count and not a deferred ADR-0004 seam. The remaining
+open levers are the **×27 bottom edge** (the directional-word asymmetry of a vertical flip — a
+different descender dictionary slice) and closure rigour.
 
 ## Amendment (research/0030): the ×27 belongs on the BOTTOM edge, 2867 → 2916
 
@@ -138,4 +147,6 @@ geometry changes: fill at row 14, ×9 finish at row 0, descenders at rows 7..=14
 asserts a bigram play order at positions 1..=7 (the bottom mirror of `pair_rows_ok`).
 `src/bin/spike_x27_bottom.rs` sweeps all 45 layouts seeded at 2867; oracle `docs/research/0030.wl`
 (PASS). With the top vs bottom split resolved in the bottom's favour, the remaining open levers
-are first-class incidental scoring (the ADR-0004 seam) and closure rigour.
+are **more incidental cross-words** (under the settled sequential model — e.g. wider left-to-right
+runs that score a bigram + trigram + … per row) and closure rigour. Incidental *scoring* itself is
+settled (see the scoring note up top), not an open model question.

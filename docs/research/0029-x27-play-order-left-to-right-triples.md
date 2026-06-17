@@ -84,15 +84,17 @@ per triple and seeds the B&B at 2837, so it reports only genuine improvements. B
 0-triple layouts are unaffected (their 0028 ceiling 2783 < 2837), the run swept only
 the **36 triple-bearing layouts** (30 one-triple, 6 two-triple); 2867 is the best.
 
-## Why this isn't double-counting (it is, consistently)
+## Why every incidental legitimately scores (it's real Scrabble)
 
-The row-0 (and now bigram) incidentals are scored **twice** — once as the transient
-word played before the fill, once inside the 15-letter fill — exactly as 0024–0028
-already score the row-0 pair tops and the fill's reuse of all eight descender tops.
-This is the project's standing sequence-legal scoring model (each *played* word scores
-when laid); a cleaner single-count model remains the deferred ADR-0004 seam. The
-left-to-right bigrams are legitimate *played* 2-letter words in the move sequence, so
-under that model they score.
+This is ordinary sequential Scrabble scoring, not a double-count to apologise for. In
+real Scrabble each *turn* scores the word laid plus every cross-word the turn's new
+tiles form with the tiles already on the board; one physical tile therefore contributes
+its face value to **every** word it helps form, on the turn that word is laid. So when a
+left-to-right triple lays its middle column and forms the seven `(c0,c1)` bigrams, those
+bigrams are real played words and score; when the ×27 fill is laid later across row 0,
+reusing all eight descender tops, those same tops score again inside the 15-letter fill.
+Counting the tops in both turns is exactly what Scrabble does. There is no deferred
+"single-count" model and nothing to net out — the scoring is settled and correct.
 
 ## What's left (deferred levers, in impact order)
 
@@ -101,8 +103,9 @@ under that model they score.
    to row 14 *reverses* every descender's letter order ⇒ a different dictionary slice
    (a word's reversal is rarely a word). Different option set ⇒ possibly a different
    optimum. The next pass; honestly might win or be a clean negative.
-2. **First-class incidental scoring** (the ADR-0004 seam) — replace the transient +
-   fill double count with one model.
+2. **More incidental cross-words** — under the settled sequential model, build boards +
+   play orders that form *more* valid incidentals (e.g. wider left-to-right runs, where
+   width-*k* yields a bigram + trigram + … + *k*-gram per row). Not a model change.
 3. **Rigour** — a proven `OTHER12_UB` and score-optimal closure (out of scope per the
    project's stated priorities).
 
