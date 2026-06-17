@@ -410,6 +410,230 @@ fn bucket_by_row(
     })
 }
 
+/// The CSW21 four-letter words, as a flat 26⁴ truth table over A..Z (456,976
+/// entries, boxed off the stack). The tetragram analogue of [`Trigrams`]: the gate
+/// for a 4-wide **Descender run** (research/0031). A width-4 run laid so its final
+/// column completes the run forms, at every interior row, a 4-letter **Incidental
+/// word** — one separately-scored cross-word per row on top of the trigram/bigram a
+/// width-3/2 run would form.
+#[derive(Clone)]
+pub struct Tetragrams {
+    ok: Box<[bool]>, // index li(a)*17576 + li(b)*676 + li(c)*26 + li(d)
+}
+
+impl Tetragrams {
+    /// Build from a dictionary slice; only the length-4 entries are used.
+    pub fn from_words<S: AsRef<str>>(words: &[S]) -> Tetragrams {
+        let mut ok = vec![false; 26 * 26 * 26 * 26].into_boxed_slice();
+        for w in words {
+            let b = w.as_ref().as_bytes();
+            if b.len() == 4 && b.iter().all(|c| c.is_ascii_uppercase()) {
+                ok[li(b[0]) * 17576 + li(b[1]) * 676 + li(b[2]) * 26 + li(b[3])] = true;
+            }
+        }
+        Tetragrams { ok }
+    }
+
+    /// Is `a``b``c``d` (four uppercase ASCII bytes) a valid CSW21 four-letter word?
+    #[inline]
+    pub fn ok(&self, a: u8, b: u8, c: u8, d: u8) -> bool {
+        self.ok[li(a) * 17576 + li(b) * 676 + li(c) * 26 + li(d)]
+    }
+}
+
+/// One realised 4×8 word-block: four 8-letter **Descender** words (columns
+/// left→right) whose six shared interior rows (positions 1..=6) are all valid
+/// 4-letter **Incidental words**. `feet` are the reused **Spine** cells (position 7);
+/// the tops (position 0) are the fixed quad the block was built for. The mirror of
+/// [`TripleBlock`], one column wider.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QuadBlock {
+    pub words: [Vec<u8>; 4],
+    pub feet: [u8; 4],
+}
+
+/// The 4×8 block kernel: 8-letter **Descender** words bucketed by their top
+/// (position-0) letter, plus the **Tetragrams** table that gates four adjacent
+/// columns. Mirrors [`TripleSlab`]; reuses the same bucketing and budgeted DFS shape,
+/// branching over tetragram-valid `(w, x, y, z)` letter quads instead of trigrams.
+pub struct QuadSlab {
+    tetragrams: Tetragrams,
+    by_first: Vec<Vec<Vec<u8>>>, // [first letter] -> 8-letter words
+}
+
+impl QuadSlab {
+    /// Index the length-8 words by first letter. Non-length-8 words are ignored.
+    pub fn new(words8: &[Vec<u8>], tetragrams: Tetragrams) -> QuadSlab {
+        let mut by_first = vec![Vec::new(); 26];
+        for w in words8 {
+            if w.len() == 8 {
+                by_first[li(w[0])].push(w.clone());
+            }
+        }
+        QuadSlab { tetragrams, by_first }
+    }
+
+    /// Every foot quad reachable by an adjacent **Descender run** of width 4 whose
+    /// tops are `t = [t0..t3]`: one representative `[f0..f3]` per distinct reachable
+    /// foot quad. Interior rows 1..=6 must each be a valid 4-letter **Incidental
+    /// word**; rows 0 (tops, absorbed by the ×27 fill) and 7 (feet, absorbed by the
+    /// spine) are not constrained. Spine-compatibility pre-test before the (heavier)
+    /// full enumeration. `budget` bounds the DFS-node count.
+    pub fn feet_for_top(&self, t: [u8; 4], budget: u64) -> Vec<[u8; 4]> {
+        let cols = [
+            &self.by_first[li(t[0])],
+            &self.by_first[li(t[1])],
+            &self.by_first[li(t[2])],
+            &self.by_first[li(t[3])],
+        ];
+        let idx: [Vec<usize>; 4] = std::array::from_fn(|i| (0..cols[i].len()).collect());
+        let mut found: HashMap<[u8; 4], [usize; 4]> = HashMap::new();
+        let mut nodes = 0u64;
+        self.dfs(1, &idx, &cols, &mut found, &mut nodes, budget);
+        found.into_keys().collect()
+    }
+
+    /// Every 4×8 block with all corners fixed — tops `t` and feet `f` — and interior
+    /// rows 1..=6 all valid **Incidental words**. Like [`TripleSlab::blocks_for_corners`]
+    /// this does NOT dedupe: each distinct interior is a distinct 32-tile multiset, the
+    /// run's bag-balancing freedom during closure. `budget` bounds the DFS-node count.
+    pub fn blocks_for_corners(&self, t: [u8; 4], f: [u8; 4], budget: u64) -> Vec<QuadBlock> {
+        let cols: [Vec<Vec<u8>>; 4] = std::array::from_fn(|i| {
+            self.by_first[li(t[i])].iter().filter(|w| w[7] == f[i]).cloned().collect()
+        });
+        let refs: [&Vec<Vec<u8>>; 4] = [&cols[0], &cols[1], &cols[2], &cols[3]];
+        let idx: [Vec<usize>; 4] = std::array::from_fn(|i| (0..refs[i].len()).collect());
+        let mut out: Vec<[usize; 4]> = Vec::new();
+        let mut nodes = 0u64;
+        self.collect(1, &idx, &refs, &mut out, &mut nodes, budget);
+        out.into_iter()
+            .map(|[a, b, c, d]| QuadBlock {
+                words: [cols[0][a].clone(), cols[1][b].clone(), cols[2][c].clone(), cols[3][d].clone()],
+                feet: f,
+            })
+            .collect()
+    }
+
+    /// Bucket each column by its letter at `row`; branch over tetragram-valid
+    /// `(w, x, y, z)`; on reaching row 7 record one block per distinct foot quad.
+    fn dfs(
+        &self,
+        row: usize,
+        sets: &[Vec<usize>; 4],
+        cols: &[&Vec<Vec<u8>>; 4],
+        found: &mut HashMap<[u8; 4], [usize; 4]>,
+        nodes: &mut u64,
+        budget: u64,
+    ) {
+        if sets.iter().any(|s| s.is_empty()) {
+            return;
+        }
+        if row == 7 {
+            for &a in &sets[0] {
+                for &b in &sets[1] {
+                    for &c in &sets[2] {
+                        for &d in &sets[3] {
+                            found
+                                .entry([cols[0][a][7], cols[1][b][7], cols[2][c][7], cols[3][d][7]])
+                                .or_insert([a, b, c, d]);
+                        }
+                    }
+                }
+            }
+            return;
+        }
+        let buckets = bucket_by_row4(sets, cols, row);
+        for (&w, asub) in &buckets[0] {
+            for (&x, bsub) in &buckets[1] {
+                for (&y, csub) in &buckets[2] {
+                    for (&z, dsub) in &buckets[3] {
+                        if *nodes >= budget {
+                            return;
+                        }
+                        if self.tetragrams.ok(w, x, y, z) {
+                            *nodes += 1;
+                            self.dfs(
+                                row + 1,
+                                &[asub.clone(), bsub.clone(), csub.clone(), dsub.clone()],
+                                cols,
+                                found,
+                                nodes,
+                                budget,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// As [`Self::dfs`] but corners are fixed, so surviving words are fully
+    /// determined at row 7; record every `(a, b, c, d)` index quad (no dedupe).
+    fn collect(
+        &self,
+        row: usize,
+        sets: &[Vec<usize>; 4],
+        cols: &[&Vec<Vec<u8>>; 4],
+        out: &mut Vec<[usize; 4]>,
+        nodes: &mut u64,
+        budget: u64,
+    ) {
+        if sets.iter().any(|s| s.is_empty()) {
+            return;
+        }
+        if row == 7 {
+            for &a in &sets[0] {
+                for &b in &sets[1] {
+                    for &c in &sets[2] {
+                        for &d in &sets[3] {
+                            out.push([a, b, c, d]);
+                        }
+                    }
+                }
+            }
+            return;
+        }
+        let buckets = bucket_by_row4(sets, cols, row);
+        for (&w, asub) in &buckets[0] {
+            for (&x, bsub) in &buckets[1] {
+                for (&y, csub) in &buckets[2] {
+                    for (&z, dsub) in &buckets[3] {
+                        if *nodes >= budget {
+                            return;
+                        }
+                        if self.tetragrams.ok(w, x, y, z) {
+                            *nodes += 1;
+                            self.collect(
+                                row + 1,
+                                &[asub.clone(), bsub.clone(), csub.clone(), dsub.clone()],
+                                cols,
+                                out,
+                                nodes,
+                                budget,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Bucket each of the four column index-sets by the words' letter at `row`.
+fn bucket_by_row4(
+    sets: &[Vec<usize>; 4],
+    cols: &[&Vec<Vec<u8>>; 4],
+    row: usize,
+) -> [HashMap<u8, Vec<usize>>; 4] {
+    std::array::from_fn(|i| {
+        let mut by: HashMap<u8, Vec<usize>> = HashMap::new();
+        for &w in &sets[i] {
+            by.entry(cols[i][w][row]).or_default().push(w);
+        }
+        by
+    })
+}
+
 /// True iff two *adjacent* 8-letter **Descenders** form a valid CSW21 bigram at
 /// every row 0..=6 — the seven transient 2-letter **Incidental words** a triple
 /// played *left-to-right* asserts when its second column lands (before the third,
@@ -438,6 +662,28 @@ pub fn pair_rows_ok(left: &[u8], right: &[u8], bg: &Bigrams) -> bool {
 /// set {1..=7} to {0..=6} — but checked directly here on the board-oriented words.
 pub fn pair_rows_ok_bottom(left: &[u8], right: &[u8], bg: &Bigrams) -> bool {
     (1..=7).all(|p| bg.ok(left[p], right[p]))
+}
+
+/// The trigram analogue of [`pair_rows_ok_bottom`] (research/0031). Three *adjacent*
+/// bottom-edge descenders `a,b,c` form a valid CSW21 trigram at every position 1..=7
+/// (interior rows 8..=13 + the row-14 fill transient). When a width-4 run is laid so
+/// that a middle column completing three contiguous columns lands before the run is
+/// finished (e.g. left-to-right, or `c0,c2,c1,c3`), that transient trigram is a played
+/// 3-letter word and must be valid. The interior trigrams are NOT implied by interior
+/// tetragram validity (a valid 4-word need not have a valid 3-letter prefix), so this
+/// is a genuine extra gate, not subsumed by the [`QuadSlab`].
+pub fn trigram_rows_ok_bottom(a: &[u8], b: &[u8], c: &[u8], tg: &Trigrams) -> bool {
+    (1..=7).all(|p| tg.ok(a[p], b[p], c[p]))
+}
+
+/// The tetragram analogue of [`pair_rows_ok_bottom`] (research/0031). Four *adjacent*
+/// bottom-edge descenders `a,b,c,d` form a valid CSW21 tetragram at every position
+/// 1..=7. The [`QuadSlab`] guarantees the interior positions 1..=6 by construction;
+/// this additionally checks position 7 (the row-14 fill transient) so the full run is a
+/// legal played word the turn its last column lands — the row-14 quad-top gate, the
+/// width-4 mirror of the row-14 pair/triple-top gates the spike already applies.
+pub fn quad_rows_ok_bottom(a: &[u8], b: &[u8], c: &[u8], d: &[u8], tt: &Tetragrams) -> bool {
+    (1..=7).all(|p| tt.ok(a[p], b[p], c[p], d[p]))
 }
 
 /// A maximal occupancy run of length ≥2 on the board: `dir` is 'H' or 'V',
@@ -709,6 +955,111 @@ mod tests {
             pair_rows_ok_bottom(&w("PAAAAAAA"), &w("RAAAAAAA"), &bg),
             pair_rows_ok(&rev("PAAAAAAA"), &rev("RAAAAAAA"), &bg)
         );
+    }
+
+    #[test]
+    fn tetragrams_recognise_four_letter_words_and_ignore_others() {
+        let t = Tetragrams::from_words(&["TROD", "OXEN", "AAH", "QUEY", "CASTE", ""]);
+        assert!(t.ok(b'T', b'R', b'O', b'D'));
+        assert!(t.ok(b'O', b'X', b'E', b'N'));
+        assert!(t.ok(b'Q', b'U', b'E', b'Y'));
+        assert!(!t.ok(b'T', b'R', b'O', b'P'), "TROP not in this toy list");
+        assert!(!t.ok(b'A', b'A', b'H', b'A'), "AAH is length 3, not a tetragram");
+        assert!(!t.ok(b'C', b'A', b'S', b'T'), "CASTE is length 5, not a tetragram");
+        assert!(!t.ok(b'D', b'O', b'R', b'T'), "tetragrams are directional");
+    }
+
+    /// Toy quad-slab: tops (W,X,Y,Z) across four columns; the only valid tetragrams
+    /// are AAAA and BBBB, so the four columns co-exist iff their whole interior agrees.
+    fn toy_quad() -> QuadSlab {
+        let tetragrams = Tetragrams::from_words(&["AAAA", "BBBB"]);
+        let words8 = vec![
+            w("WAAAAAAP"),
+            w("WBBBBBBQ"),
+            w("XAAAAAAR"),
+            w("XBBBBBBS"),
+            w("YAAAAAAT"),
+            w("YBBBBBBU"),
+            w("ZAAAAAAV"),
+            w("ZBBBBBBW"),
+            w("VAAAAAAA"), // decoy: wrong first letter (V), never selected for tops W/X/Y/Z
+        ];
+        QuadSlab::new(&words8, tetragrams)
+    }
+
+    #[test]
+    fn quad_kernel_pairs_only_tetragram_consistent_interiors() {
+        let slab = toy_quad();
+        let mut feet = slab.feet_for_top([b'W', b'X', b'Y', b'Z'], 1_000_000);
+        feet.sort();
+        // AAAA columns → (P,R,T,V); BBBB → (Q,S,U,W); mixed interiors rejected.
+        assert_eq!(feet, vec![[b'P', b'R', b'T', b'V'], [b'Q', b'S', b'U', b'W']]);
+    }
+
+    #[test]
+    fn quad_kernel_blocks_for_corners_returns_concrete_words() {
+        let slab = toy_quad();
+        let blocks = slab.blocks_for_corners([b'W', b'X', b'Y', b'Z'], [b'P', b'R', b'T', b'V'], 1_000_000);
+        assert_eq!(blocks.len(), 1, "only the all-A interior reaches these feet");
+        assert_eq!(blocks[0].words[0], w("WAAAAAAP"));
+        assert_eq!(blocks[0].words[3], w("ZAAAAAAV"));
+        assert_eq!(blocks[0].feet, [b'P', b'R', b'T', b'V']);
+    }
+
+    /// Two distinct interiors reaching the SAME corners — the multiset freedom the
+    /// closure exploits. Tops (W,X,Y,Z), feet (P,R,T,V) reachable by all-A and all-B.
+    fn toy_quad_multi() -> QuadSlab {
+        let tetragrams = Tetragrams::from_words(&["AAAA", "BBBB"]);
+        let words8 = vec![
+            w("WAAAAAAP"),
+            w("XAAAAAAR"),
+            w("YAAAAAAT"),
+            w("ZAAAAAAV"),
+            w("WBBBBBBP"),
+            w("XBBBBBBR"),
+            w("YBBBBBBT"),
+            w("ZBBBBBBV"),
+        ];
+        QuadSlab::new(&words8, tetragrams)
+    }
+
+    #[test]
+    fn quad_blocks_for_corners_enumerates_all_interiors() {
+        let slab = toy_quad_multi();
+        let mut blocks = slab.blocks_for_corners([b'W', b'X', b'Y', b'Z'], [b'P', b'R', b'T', b'V'], 1_000_000);
+        blocks.sort_by(|a, b| a.words[0].cmp(&b.words[0]));
+        assert_eq!(blocks.len(), 2, "two interior fillings reach these corners");
+        assert_eq!(blocks[0].words[0], w("WAAAAAAP"));
+        assert_eq!(blocks[1].words[0], w("WBBBBBBP"));
+    }
+
+    #[test]
+    fn quad_blocks_for_corners_rejects_unreachable_feet() {
+        let slab = toy_quad_multi();
+        // foot S does not exist on the col-3 (Z) words here.
+        assert!(slab.blocks_for_corners([b'W', b'X', b'Y', b'Z'], [b'P', b'R', b'T', b'S'], 1_000_000).is_empty());
+    }
+
+    #[test]
+    fn trigram_rows_ok_bottom_requires_positions_1_to_7_valid() {
+        let tg = Trigrams::from_words(&["AAA", "BBB"]);
+        // positions 1..=7 all (A,A,A): valid. (position 0 = spine, excluded.)
+        assert!(trigram_rows_ok_bottom(&w("PAAAAAAA"), &w("RAAAAAAA"), &w("TAAAAAAA"), &tg));
+        // position 7 (row-14 fill transient) (X,Y,Z) not a trigram ⇒ illegal.
+        assert!(!trigram_rows_ok_bottom(&w("PAAAAAAX"), &w("RAAAAAAY"), &w("TAAAAAAZ"), &tg));
+        // an interior row (position 2: B,A,A) breaks it.
+        assert!(!trigram_rows_ok_bottom(&w("PABAAAAA"), &w("RAAAAAAA"), &w("TAAAAAAA"), &tg));
+    }
+
+    #[test]
+    fn quad_rows_ok_bottom_requires_positions_1_to_7_valid() {
+        let tt = Tetragrams::from_words(&["AAAA", "BBBB"]);
+        // positions 1..=7 all A: valid. (position 0 = spine, excluded.)
+        assert!(quad_rows_ok_bottom(&w("PAAAAAAA"), &w("RAAAAAAA"), &w("TAAAAAAA"), &w("VAAAAAAA"), &tt));
+        // position 7 (row-14 fill transient) (W,X,Y,Z) not a tetragram ⇒ illegal.
+        assert!(!quad_rows_ok_bottom(&w("PAAAAAAW"), &w("RAAAAAAX"), &w("TAAAAAAY"), &w("VAAAAAAZ"), &tt));
+        // an interior row (position 3: A,B,A,A) breaks it.
+        assert!(!quad_rows_ok_bottom(&w("PAABAAAA"), &w("RAAAAAAA"), &w("TAAAAAAA"), &w("VAAAAAAA"), &tt));
     }
 
     fn put(grid: &mut [[u8; 15]; 15], dir: char, r: usize, c: usize, s: &str) {
