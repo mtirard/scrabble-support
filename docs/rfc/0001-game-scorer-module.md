@@ -1,5 +1,14 @@
 # RFC 0001 — Extract a `game` scoring module (deepen the whole-game scorer)
 
+> **Status: implemented (0033).** `src/game.rs` ships `score_game` + `analyse_draw`
+> with boundary tests (tracer, score-aware blank ⇒ 0, draw split + parity gate) and a
+> **2921 regression** that reconstructs the bottom-edge record board and matches every
+> per-turn line of `reports/spike_x27_bottom.md`. All 8 `spike_x27_*` bins now call
+> `game::score_game`; `score_aware_blanks` moved into the module. The 7 previously
+> bonus-less bins now apply the ADR-0009 rack bonus — their **next run** will report
+> totals raised by the unplaced-tile face value; the stale numbers in `reports/` for
+> those bins must be regenerated deliberately (a separate step, needs the dictionary).
+
 > Filed as a local doc (this repo has no GitHub remote; `docs/` is its issue
 > tracker). Architectural RFC produced by the improve-codebase-architecture pass
 > of 2026-06-17, ahead of the perfect-drawn-game direction (ADR-0010).

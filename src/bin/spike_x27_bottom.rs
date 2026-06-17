@@ -40,8 +40,9 @@
 //! clean negative ("a different slice but tops out ≤2867") — either is publishable.
 //! Run: cargo run --release --bin spike_x27_bottom [CSW21_path] [min_triples]
 
-use scrabble_support::board::{place_blanks, Board, Play, TileId};
+use scrabble_support::board::{Board, Play};
 use scrabble_support::fill_closure::{solve_budget, Cand};
+use scrabble_support::game;
 use scrabble_support::premium::Premiums;
 use scrabble_support::words::{li, WordList, BAG, VALUES};
 use scrabble_support::x27::{pair_rows_ok_bottom, Bigrams, Slab, TripleSlab, Trigrams};
@@ -790,23 +791,6 @@ fn close_from_prep(
     Some(board)
 }
 
-fn score_aware_blanks(board: &Board, words: &[Play]) -> HashSet<TileId> {
-    let prem = board.premiums();
-    let nb = HashSet::new();
-    let mut loss: HashMap<TileId, u32> = HashMap::new();
-    for word in words {
-        let base = word.word_score(prem, &nb);
-        for &t in &word.tiles {
-            let one: HashSet<TileId> = [t].into_iter().collect();
-            let drop = base - word.word_score(prem, &one);
-            *loss.entry(t).or_insert(0) += drop;
-        }
-    }
-    let tiles = board.tiles();
-    place_blanks(&tiles, BLANKS as u32, &|id| *loss.get(&id).unwrap_or(&0))
-        .expect("closure already guarantees <=2 blanks")
-}
-
 fn word_at(board: &Board, dir: char, row: usize, col: usize, len: usize, reused: Vec<usize>) -> Play {
     let mut letters = Vec::with_capacity(len);
     let mut tiles = Vec::with_capacity(len);
@@ -933,24 +917,15 @@ fn score_and_report(
 ) -> (u32, String) {
     let prem = board.premiums();
     let turns = all_words(prem, bg, board, op, c, s_off, lay);
-    let flat: Vec<Play> = turns.iter().flat_map(|(_, ws)| ws.iter().cloned()).collect();
-    let blanked = score_aware_blanks(board, &flat);
+    // Whole-game scoring (per-turn word scores + bingo + score-aware blanks + the
+    // ADR-0009 rack bonus) lives in the shared `game` module (RFC-0001).
+    let g = game::score_game(board, &turns);
+    let blanked = &g.blanked;
+    let total = g.total;
+    let mut lines = g.lines.clone();
+    lines.push(("END-GAME RACK BONUS (unplaced opp. tiles)".to_string(), g.rack_bonus));
 
     let sw = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
-    let mut total = 0u32;
-    let mut lines: Vec<(String, u32)> = Vec::new();
-    for (label, words) in &turns {
-        let v: u32 = words.iter().map(|word| word.word_score(prem, &blanked)).sum::<u32>() + 50;
-        total += v;
-        lines.push((label.clone(), v));
-    }
-    // End-of-game rack bonus: laying the 98th tile empties our rack, so we add the
-    // face value of the two tiles left on the opponent's rack — exactly BAG minus
-    // the placed letters (a placed blank scores 0, so leaving both blanks unplaced
-    // would forfeit this term). Vanilla single-count, no doubling.
-    let rack = board.rack_bonus(&blanked);
-    total += rack;
-    lines.push(("END-GAME RACK BONUS (unplaced opp. tiles)".to_string(), rack));
 
     let mut r = String::new();
     let blanks: usize = blanked.len();
@@ -997,7 +972,7 @@ fn score_and_report(
         c
     ));
     r.push_str("\n### Board\n```\n");
-    r.push_str(&board.render(&blanked));
+    r.push_str(&board.render(blanked));
     r.push_str("```\n");
     r.push_str("\n### Score (premiums on new tiles; +50/bingo; score-aware blanks)\n");
     for (l, v) in &lines {

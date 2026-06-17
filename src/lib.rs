@@ -9,6 +9,7 @@ pub mod canon;
 pub mod engine_a;
 pub mod fill;
 pub mod fill_closure;
+pub mod game;
 pub mod harness;
 pub mod legality;
 pub mod movegen;
