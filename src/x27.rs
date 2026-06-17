@@ -425,6 +425,21 @@ pub fn pair_rows_ok(left: &[u8], right: &[u8], bg: &Bigrams) -> bool {
     (0..=6).all(|r| bg.ok(left[r], right[r]))
 }
 
+/// The **bottom-edge ×27** mirror of [`pair_rows_ok`] (research/0030). When the ×27
+/// fill sits on the BOTTOM edge (row 14), the descenders hang spine(row 7)→fill(row
+/// 14), so a board-oriented descender word `D` has `D[0]` = spine (row 7, reused) and
+/// `D[7]` = fill (row 14). Its seven transient incidental rows are the *interior* rows
+/// 8..=13 (positions 1..=6) plus the **row-14 fill transient** (position 7) — the
+/// analogue of the top edge's row-0 transient. The spine endpoint (position 0, row 7)
+/// belongs to the spine word, not an incidental, and is excluded. So a triple played
+/// left-to-right on the bottom edge needs its `(c0,c1)` column pair to be a valid
+/// bigram at every position 1..=7 (right-to-left, its `(c1,c2)` pair). Equivalently
+/// `pair_rows_ok(rev(D_a), rev(D_b))`, since reversing both columns maps the position
+/// set {1..=7} to {0..=6} — but checked directly here on the board-oriented words.
+pub fn pair_rows_ok_bottom(left: &[u8], right: &[u8], bg: &Bigrams) -> bool {
+    (1..=7).all(|p| bg.ok(left[p], right[p]))
+}
+
 /// A maximal occupancy run of length ≥2 on the board: `dir` is 'H' or 'V',
 /// `(row, col)` its first cell, `word` its letters in reading order.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -674,6 +689,26 @@ mod tests {
         assert!(!pair_rows_ok(&w("AABAAAAP"), &w("AAAAAAAR"), &bg));
         // row 7 (the spine foot) is excluded: feet (P,Q) need not be a bigram.
         assert!(pair_rows_ok(&w("AAAAAAAP"), &w("AAAAAAAQ"), &bg));
+    }
+
+    #[test]
+    fn pair_rows_ok_bottom_requires_positions_1_to_7_valid() {
+        let bg = Bigrams::from_words(&["AA", "BB"]);
+        // positions 1..=7 all (A,A): valid. (position 0 = spine, differs, excluded.)
+        assert!(pair_rows_ok_bottom(&w("PAAAAAAA"), &w("RAAAAAAA"), &bg));
+        // position 7 (the row-14 fill transient) tops (X,Y) is not a bigram ⇒ a
+        // left-to-right bottom play is illegal, even though positions 1..=6 are (A,A).
+        assert!(!pair_rows_ok_bottom(&w("PAAAAAAX"), &w("RAAAAAAY"), &bg));
+        // an interior row (position 2: B vs A) breaks it.
+        assert!(!pair_rows_ok_bottom(&w("PABAAAAA"), &w("RAAAAAAA"), &bg));
+        // position 0 (the spine foot) is excluded: tops (P,Q) need not be a bigram.
+        assert!(pair_rows_ok_bottom(&w("PAAAAAAA"), &w("QAAAAAAA"), &bg));
+        // equivalence with the reversed top-edge check.
+        let rev = |s: &str| -> Vec<u8> { s.bytes().rev().collect() };
+        assert_eq!(
+            pair_rows_ok_bottom(&w("PAAAAAAA"), &w("RAAAAAAA"), &bg),
+            pair_rows_ok(&rev("PAAAAAAA"), &rev("RAAAAAAA"), &bg)
+        );
     }
 
     fn put(grid: &mut [[u8; 15]; 15], dir: char, r: usize, c: usize, s: &str) {

@@ -202,8 +202,24 @@ the (c0,c1) [or (c1,c2)] column pair is a valid CSW21 bigram at every row 0..6, 
 *scoring* refinement, not a search-space one: the feasible boards are unchanged, each is re-scored
 in its best feasible order per triple (outer-first stays the fallback). research/0029 takes the
 right triple `{8,9,10}` left-to-right (`(8,9)` reads `UT NE DA OK AW BO LO`), lifting the record
-**2837 → 2867** (kernel gate `x27::pair_rows_ok`). The remaining open lever is the **×27 bottom
-edge** (the directional-word asymmetry of a vertical flip) and incidental-scoring rigour.
+**2837 → 2867** (kernel gate `x27::pair_rows_ok`).
+
+**×27 bottom edge** (research/0030):
+The ×27 fill can sit on the **bottom** edge (row 14) instead of the top (row 0). The board's D4
+premium symmetry makes a vertical flip premium-identical, but **descenders are directional** (a
+vertical word reads top-to-bottom), so a flip *reverses* every descender's letter order: a
+top-×27 descender needs `W[0]=fill, W[7]=spine`; a bottom-×27 descender needs `W[0]=spine,
+W[7]=fill` — a **different dictionary slice** (CSW21 ≠ reverse(CSW21)), hence a different — here
+**better** — optimum. The horizontal fill/spine/finish are unchanged by the flip; only the
+descenders flip, so flipping a top-edge board makes its descenders non-words (the two edges are
+*not* isomorphic). The bottom slice reaches a richer row-0 ×9 finish (`BRACHYPINAKOIDS` ×9 = 365)
+with spine `QUARTERMASTERS` and the same maxed fill `OXYPHENBUTAZONE`, lifting the record **2867 →
+2916** (the winning triple is outer-first — the gain is the slice, not play order). Reuses the
+`Slab`/`TripleSlab` kernels unchanged via the **reversed-word-slice trick** (feed them
+`rev8={reverse(w)}`, place `D=rev(R)`); only the board geometry flips (fill→row 14, finish→row 0,
+descenders→rows 7..14, incidental rows→8..14). Kernel gate `x27::pair_rows_ok_bottom` (positions
+1..=7). The remaining open levers are first-class **incidental scoring** (the ADR-0004 seam) and
+closure rigour.
 
 **Incidental word**:
 A word formed *perpendicular to a play by adjacency*, not the play's main word — the thing

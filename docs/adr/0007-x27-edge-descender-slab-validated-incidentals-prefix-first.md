@@ -110,3 +110,32 @@ left-to-right (`(8,9)` = `UT NE DA OK AW BO LO`), lifting the sequence-legal rec
 (oracle `docs/research/0029.wl`, PASS). The remaining open levers are the **×27 bottom edge** (the
 directional-word asymmetry of a vertical flip — a different descender dictionary slice) and
 incidental-scoring / closure rigour.
+
+## Amendment (research/0030): the ×27 belongs on the BOTTOM edge, 2867 → 2916
+
+The descenders are **directional**. The board's D4 premium symmetry means flipping the ×27 fill
+from the top edge (row 0) to the bottom edge (row 14) preserves the premium *geometry* — but a
+vertical word reads top-to-bottom, so a vertical flip *reverses* every descender's letter order.
+A top-×27 descender needs a word with `W[0]=fill`, `W[7]=spine`; a bottom-×27 descender needs
+`W[0]=spine`, `W[7]=fill` — the opposite endpoint assignment, hence a **different dictionary
+slice** (CSW21 ≠ reverse(CSW21), and which `(fill,spine)` endpoint pairs are reachable by real,
+interior-compatible words differs). The horizontal fill/spine/finish words are unchanged by the
+flip; only the descenders flip — so flipping the 2867 board makes its descenders non-words, and
+the two edges explore genuinely different board sets. **The bottom set wins**: a richer row-0 ×9
+finish (`BRACHYPINAKOIDS`, ×9 = 365, vs the top slice's `CRINGEWORTHIEST` 275) with spine
+`QUARTERMASTERS` and the same maxed fill `OXYPHENBUTAZONE` (1508), lifting the sequence-legal
+record **2867 → 2916** (+49). Notably the winning triple is **outer-first** — the gain is the
+slice itself, not Lever 1's play order (which is carried but unused here).
+
+Implementation reuses the `Slab`/`TripleSlab` kernels **unchanged** via the *reversed-word-slice
+trick*: feed them `rev8 = {reverse(w)}`, so a kernel word `R` (with `R[0]=fill`, `R[7]=spine`)
+has `D=rev(R)` as the placed descender (`D[0]=spine`, `D[7]=fill`); `D` is a real word iff
+`R∈rev8`. The interior-validity, fill-gate, foot-vs-spine, and free-histogram guarantees all
+carry over (reversing both columns maps row r↔7−r, fixing the constraint *set*). Only the board
+geometry changes: fill at row 14, ×9 finish at row 0, descenders at rows 7..=14 (reused position
+0 = spine), the ×9 seed a TOP descender at rows 0..=7, and the incidental rows mirrored to
+**8..=14** (row 14 = the new fill transient). New kernel helper `x27::pair_rows_ok_bottom` (TDD'd)
+asserts a bigram play order at positions 1..=7 (the bottom mirror of `pair_rows_ok`).
+`src/bin/spike_x27_bottom.rs` sweeps all 45 layouts seeded at 2867; oracle `docs/research/0030.wl`
+(PASS). With the top vs bottom split resolved in the bottom's favour, the remaining open levers
+are first-class incidental scoring (the ADR-0004 seam) and closure rigour.
