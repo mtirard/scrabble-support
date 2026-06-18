@@ -88,10 +88,10 @@ impl Support {
         self.geoms.iter().position(|g| g.len == 7).expect("a support has one 7-cell opener")
     }
 
-    /// Lay the 14 words in `order` and score the completed game. The board after
-    /// laying is order-independent in its letters; only the per-play `reused`
-    /// split (hence crossing-cell premium ownership) varies with order.
-    pub fn score_order(&self, order: &[usize]) -> GameScore {
+    /// Lay the 14 words in `order`, returning the completed board and the per-turn
+    /// plays in schedule order. The board's letters are order-independent; only the
+    /// per-play `reused` split (hence crossing-cell premium ownership) varies.
+    pub fn lay_order(&self, order: &[usize]) -> (Board, Vec<(String, Vec<crate::board::Play>)>) {
         let mut b = Board::standard();
         let turns: Vec<(String, Vec<crate::board::Play>)> = order
             .iter()
@@ -104,7 +104,44 @@ impl Support {
                 (format!("p{:<2} t{}", k + 1, t + 1), vec![play])
             })
             .collect();
+        (b, turns)
+    }
+
+    /// Lay the 14 words in `order` and score the completed game.
+    pub fn score_order(&self, order: &[usize]) -> GameScore {
+        let (b, turns) = self.lay_order(order);
         game::score_game(&b, &turns)
+    }
+
+    /// Parse a support from a witness JSON (the `reports/*.json` schema): the
+    /// `board` array (lowercase blank glyphs upper-cased — letter identity is
+    /// unchanged, blanks are re-derived score-aware) and the `turns` geometries.
+    pub fn from_witness_json(json: &str) -> Support {
+        let bstart = json.find("\"board\":[").expect("board field") + "\"board\":[".len();
+        let brest = &json[bstart..];
+        let bend = brest.find(']').expect("board array end");
+        let mut board = [[0u8; 15]; 15];
+        for (r, row) in brest[..bend].split(',').enumerate() {
+            for (c, ch) in row.trim().trim_matches('"').bytes().enumerate() {
+                board[r][c] = if ch == b'.' { 0 } else { ch.to_ascii_uppercase() };
+            }
+        }
+        let tstart = json.find("\"turns\":[").expect("turns field") + "\"turns\":[".len();
+        let field = |obj: &str, key: &str| -> usize {
+            let pat = format!("\"{key}\":");
+            let i = obj.find(&pat).unwrap_or_else(|| panic!("field {key}")) + pat.len();
+            obj[i..].bytes().take_while(u8::is_ascii_digit).fold(0usize, |a, b| a * 10 + (b - b'0') as usize)
+        };
+        let geoms = json[tstart..]
+            .split('{')
+            .skip(1)
+            .map(|chunk| {
+                let obj = &chunk[..chunk.find('}').expect("turn object end")];
+                let dir = obj[obj.find("\"dir\":\"").expect("dir") + 7..].bytes().next().expect("dir char") as char;
+                Geom { dir, row: field(obj, "row"), col: field(obj, "col"), len: field(obj, "len") }
+            })
+            .collect();
+        Support { board, geoms }
     }
 
     /// Enumerate legal alternating schedules and return the drawing one with the
@@ -310,6 +347,17 @@ mod tests {
         assert_eq!(scores.iter().sum::<u32>(), 1655, "score-aware-optimal play-sum (legacy report's 1658 is +3 stale)");
         assert_eq!(g.rack_bonus, 3, "two leftover tiles, face value 3");
         assert_eq!(g.total, 1658, "1655 play-sum + 3 rack bonus");
+    }
+
+    #[test]
+    fn from_witness_json_parses_board_and_geoms() {
+        // A minimal two-turn witness slice (the schema of reports/*.json).
+        let json = r#"{"m":2,"board":["AB.............","B..............","...............","...............","...............","...............","...............","...............","...............","...............","...............","...............","...............","...............","..............."],"turns":[{"id":1,"word":"AB","dir":"H","row":0,"col":0,"len":2},{"id":2,"word":"AB","dir":"V","row":0,"col":0,"len":2}]}"#;
+        let s = Support::from_witness_json(json);
+        assert_eq!(s.geoms.len(), 2);
+        assert_eq!(s.word(0), b"AB");
+        assert_eq!(s.word(1), b"AB"); // column 0: rows 0,1 = A,B
+        assert_eq!((s.geoms[1].dir, s.geoms[1].row, s.geoms[1].col, s.geoms[1].len), ('V', 0, 0, 2));
     }
 
     #[test]
