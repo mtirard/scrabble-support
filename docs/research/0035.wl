@@ -49,7 +49,7 @@ scoreOrder[order_, blanks_] := Module[{F = ConstantArray[0, {15, 15}], tot = 0, 
              If[kk == cc, Switch[pc2, "d", lv2 *= 2, "t", lv2 *= 3, "D", cm *= 2, "T", cm *= 3]]; cs += lv2, {kk, a, b}]; cross += cs*cm]]], {nc, new}];
      sc = lsum*wm + cross + If[nnew == 7, 50, 0];
      tot += sc; k++; p[[Mod[k-1,2]+1]] += sc;
-     AppendTo[log, {k, w, nnew, sc}];
+     AppendTo[log, {k, w, nnew, lsum*wm, cross, If[nnew==7,50,0], sc}];
      Do[F[[cl[[1]], cl[[2]]]] = 1, {cl, new}]], {w, order}];
   {tot, p, log}];
 
