@@ -303,8 +303,29 @@ The common final score of a **Draw**. The new search **maximises** it over *perf
 (ADR-0010 keeps `m=14, K=7` — a draw is an *added* constraint, never a relaxation) subject to
 the draw being satisfiable by an *alternating* **Schedule** of a **Reachable support** — a
 *constrained* maximum, strictly no easier than the unconstrained total-score record (2921).
-Feasibility gate: a draw needs `(Σ turn-scores) + rackBonus` **even**, else no schedule can
-split the board evenly and the geometry is parity-locked out.
+**Current record: 829** (pinwheel #5, total 1658, research/0032) — the first drawn game found.
+
+**Drawability gate hierarchy** (research/0032; each strictly stronger than the last):
+1. **Dominance** — `max_single_play ≤ total/2`. One play over half the total is unbalanceable;
+   this excludes the ×27/×9 **concentration** geometries outright (ADR-0010 addendum), steering
+   the search to the **balanced** family (pinwheel / clean-crossing-tree).
+2. **Parity** — `(Σ turn-scores) + rackBonus` **even**, else no even split exists; the geometry
+   is *parity-locked out*.
+3. **Schedulability** — there must exist a *legal alternating* **Schedule** whose 7/7 split
+   actually reaches `total/2`. Parity-feasible boards can still fail this (seed2_0, seed5_0 are
+   even yet draw NONE across millions of schedules). _Avoid_: conflating "even total" with
+   "drawable".
+
+Empirically, on the balanced family a board that draws at all draws at **exactly `total/2`**
+(zero **balance tax**) — balance is free there; the binding question is *which* balanced board
+is even **and** schedulable, not how much total a draw sacrifices.
+
+**Schedule legality (the lay-exactly-7 rule)**:
+A play order is legal iff every play lays exactly `K=7` new tiles — so a word spanning `L`
+cells is playable only when `L−7` of its cells are already covered (the **Opener**, `L=7`,
+goes first). This single invariant enforces connection, the per-play tile count, and the
+**crossing-ownership** orientation (the earlier of two crossing words owns the shared cell's
+premium — the lone order-dependence on a support with no **Incidental words**).
 
 ## Relationships
 
