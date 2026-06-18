@@ -6,6 +6,7 @@ pub mod bitboard;
 pub mod board;
 pub mod calibrate;
 pub mod canon;
+pub mod draw;
 pub mod engine_a;
 pub mod fill;
 pub mod fill_closure;
