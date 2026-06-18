@@ -137,6 +137,19 @@ impl Support {
                     .copied()
                     .filter(|&(r, c)| b.letter_at(r, c).is_none())
                     .collect();
+                // Every turn of a perfect game empties a full 7-tile rack, so it lays
+                // exactly 7 NEW tiles — the invariant that makes the unconditional +50
+                // bingo bonus in `score_game`/`score_game_with_blanks` correct. A
+                // deferral redistributes WHICH 7 (the opener defers a tile a later
+                // crossing play lays) but never changes the count. Fail loudly if a
+                // `lay_len` breaks it, rather than silently over-scoring by 50.
+                assert_eq!(
+                    new_cells.len(),
+                    7,
+                    "turn {t} lays {} new tiles, not 7 — not a perfect-game bingo; \
+                     the unconditional +50 bonus would mis-score it",
+                    new_cells.len(),
+                );
                 let main = b
                     .lay(g.dir, g.row, g.col, &word[..n])
                     .expect("a legal deferred order never conflicts on a reused cell");

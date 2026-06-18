@@ -505,7 +505,7 @@ fn score_and_report(board: &Board, f: &[u8], s: &[u8], op: usize, seps: &[usize]
     let blanked = &g.blanked;
     let total = g.total;
     let mut lines = g.lines.clone();
-    lines.push(("END-GAME RACK BONUS (unplaced opp. tiles)".to_string(), g.rack_bonus));
+    lines.push(("END-GAME RACK BONUS (2× unplaced opp. tiles)".to_string(), g.rack_bonus));
 
     let sw = |w: &[u8]| String::from_utf8_lossy(w).into_owned();
 

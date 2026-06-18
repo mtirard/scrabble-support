@@ -31,7 +31,8 @@ fn main() {
     out.push_str(&format!(
         "A vanilla 2-player perfect game (m=14, K=7) whose two final scores are **equal**. \
          Strict alternation: **P1** plays the odd plays (1,3,…,13), **P2** the even (2,4,…,14). \
-         P2 is the out-player and banks P1's {} leftover rack point(s) (ADR-0009/0010).\n\n",
+         P2 is the out-player and banks **2×** P1's leftover rack = {} point(s) \
+         (vanilla going-out rule; ADR-0009/0010).\n\n",
         g.rack_bonus
     ));
     out.push_str(&format!(

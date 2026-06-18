@@ -923,7 +923,7 @@ fn score_and_report(
     let blanked = &g.blanked;
     let total = g.total;
     let mut lines = g.lines.clone();
-    lines.push(("END-GAME RACK BONUS (unplaced opp. tiles)".to_string(), g.rack_bonus));
+    lines.push(("END-GAME RACK BONUS (2× unplaced opp. tiles)".to_string(), g.rack_bonus));
 
     let sw = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
 
