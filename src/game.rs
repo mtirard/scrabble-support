@@ -26,27 +26,42 @@ pub struct GameScore {
     pub blanked: HashSet<TileId>,
 }
 
-/// Score a completed perfect game. The rack bonus is ALWAYS applied — there is no
-/// opt-out, by design (RFC-0001).
+/// Score a completed perfect game, resolving the ≤2 blanks score-aware (the
+/// premium-maximising placement). The rack bonus is ALWAYS applied — there is no
+/// opt-out, by design (RFC-0001). Delegates to [`score_game_with_blanks`] for the
+/// scoring itself, so the two paths can never drift.
 pub fn score_game(board: &Board, turns: &[(String, Vec<Play>)]) -> GameScore {
-    let prem = board.premiums();
     let flat: Vec<Play> = turns.iter().flat_map(|(_, ws)| ws.iter().cloned()).collect();
     let blanked = score_aware_blanks(board, &flat);
+    score_game_with_blanks(board, turns, &blanked)
+}
 
+/// Score a completed perfect game with the blanks supplied AS GIVEN (no score-aware
+/// re-derivation) — for a game whose actual blank placement is known and is *not*
+/// the premium-maximising one (e.g. a reconstructed real game). Each turn scores
+/// `Σ word_scores + 50`; the end-game rack bonus is **doubled** — the out-player
+/// banks twice the opponent's leftover rack (vanilla going-out rule) — and always
+/// folded into `total`.
+pub fn score_game_with_blanks(
+    board: &Board,
+    turns: &[(String, Vec<Play>)],
+    blanked: &HashSet<TileId>,
+) -> GameScore {
+    let prem = board.premiums();
     let mut total = 0u32;
     let lines: Vec<(String, u32)> = turns
         .iter()
         .map(|(label, words)| {
-            let v: u32 = words.iter().map(|w| w.word_score(prem, &blanked)).sum::<u32>() + 50;
+            let v: u32 = words.iter().map(|w| w.word_score(prem, blanked)).sum::<u32>() + 50;
             total += v;
             (label.clone(), v)
         })
         .collect();
 
-    let rack_bonus = board.rack_bonus(&blanked);
+    let rack_bonus = 2 * board.rack_bonus(blanked);
     total += rack_bonus;
 
-    GameScore { lines, total, rack_bonus, blanked }
+    GameScore { lines, total, rack_bonus, blanked: blanked.clone() }
 }
 
 /// The draw analysis of a scored game under the ADR-0010 fixed-alternation
@@ -117,10 +132,27 @@ mod tests {
 
         let g = score_game(&b, &turns);
 
-        // Rack bonus = full 187-point bag minus the 4 placed points = 183.
-        assert_eq!(g.rack_bonus, 183, "unplaced bag face value");
+        // Rack bonus = 2× (full 187-point bag minus the 4 placed points) = 2×183 = 366.
+        assert_eq!(g.rack_bonus, 2 * 183, "out-player banks 2× the unplaced bag face value");
         assert_eq!(g.lines, vec![("opener".to_string(), 54)]);
-        assert_eq!(g.total, 54 + 183);
+        assert_eq!(g.total, 54 + 2 * 183);
+    }
+
+    #[test]
+    fn score_game_with_blanks_banks_double_the_specified_leftover_rack() {
+        // The out-player banks TWICE the opponent's leftover rack (vanilla going-out
+        // rule). "AB" alone leaves 187-4 face value unplaced; banked at ×2 = 366.
+        // The blanks are taken AS GIVEN here (no score-aware re-derivation): an empty
+        // set means both bag letters score in full.
+        let mut b = Board::standard();
+        let p = b.lay('H', 7, 1, b"AB").unwrap();
+        let turns = vec![("opener".to_string(), vec![p])];
+
+        let g = score_game_with_blanks(&b, &turns, &HashSet::new());
+
+        assert_eq!(g.rack_bonus, 2 * (187 - 4), "out-player banks 2× the leftover rack");
+        assert_eq!(g.lines, vec![("opener".to_string(), 54)]);
+        assert_eq!(g.total, 54 + 2 * (187 - 4));
     }
 
     #[test]
@@ -139,9 +171,10 @@ mod tests {
         assert_eq!(g.blanked.len(), 1, "exactly one Z forced to a blank");
         // "ZZ": one Z blanked (0) + one real Z (10), +50 bingo = 60.
         assert_eq!(g.lines, vec![("ab".to_string(), 54), ("zz".to_string(), 60)]);
-        // Placed face value: A1 + B3 + one real Z10 = 14 (blanked Z excluded).
-        assert_eq!(g.rack_bonus, 187 - 14);
-        assert_eq!(g.total, 54 + 60 + (187 - 14));
+        // Placed face value: A1 + B3 + one real Z10 = 14 (blanked Z excluded); the
+        // out-player banks 2× the (187 − 14) leftover.
+        assert_eq!(g.rack_bonus, 2 * (187 - 14));
+        assert_eq!(g.total, 54 + 60 + 2 * (187 - 14));
     }
 
     fn scored(lines: &[u32], rack_bonus: u32) -> GameScore {
@@ -237,8 +270,9 @@ mod tests {
         // Every per-turn score matches the published report, line for line.
         let scores: Vec<u32> = g.lines.iter().map(|(_, v)| *v).collect();
         assert_eq!(scores, vec![70, 128, 76, 62, 94, 72, 106, 70, 63, 127, 1508, 80, 95, 365]);
-        assert_eq!(g.rack_bonus, 5, "leftover T(1)+W(4), both blanks placed");
-        assert_eq!(g.total, 2921);
+        // Leftover T(1)+W(4) = 5 face value; the out-player banks it doubled = 10.
+        assert_eq!(g.rack_bonus, 2 * 5, "2× leftover T(1)+W(4), both blanks placed");
+        assert_eq!(g.total, 2926, "2916 play-sum + 10 doubled rack bonus");
     }
 
     #[test]

@@ -1,5 +1,22 @@
 # Research 0033 — the YouTube "perfect tie" board: reconstruction + score audit
 
+> **⚠️ SUPERSEDED (score audit only — see 0040–0042).** The bottom-line below —
+> "995/995, 2020 provably unreachable" — was **WRONG**, defeated by two independent
+> bugs now fixed and verified against the external truth:
+> 1. **Decomposition.** The board is *not* 14 maximal-word bingos. The opener is the
+>    7-tile **YOHIMBE** (deferring its trailing S); **CALOTTES** later lays that S and
+>    scores the completed **YOHIMBES** as a perpendicular cross-word. The "every shared
+>    cell's perpendicular line is a whole main word" assumption below is false.
+> 2. **End-game rack ×2.** The out-player banks **twice** the opponent's leftover rack
+>    (vanilla going-out rule), not ×1. P2 = 998 + 2×6 = **1010** = P1.
+>
+> With the **actual** blanks (both in CALOTTES: A and the shared S), the board scores
+> **2020, split 1010/1010** — CALOTTES = 83 (not 66), matching the video panel. This is
+> now reproduced by the real engine and pinned by the golden test
+> `draw::tests::youtube_board_scores_2020_split_1010_1010` (and the standalone
+> `bin/youtube_score`). The **reconstruction** (14 words, geometry, blanks, K=7) below
+> is still correct; only the score-audit conclusion is obsolete.
+
 A user supplied a YouTube screenshot (Woogles annotated viewer, *Classic · NWL20*,
 final tally shown as **1010–1010**) of a perfect all-bingo **drawn** game and asked us
 to (1) reproduce it in our formats and (2) validate the 1010-each score. Source image:
@@ -62,9 +79,11 @@ most likely a misread of the fuzzy final tally (I also misread CALOTTES as "+83"
 scores 66), or the video's board differs in a spot the crossings don't pin. Needs the
 video's per-play breakdown to settle.
 
-## Engine gap surfaced
+## Engine gap surfaced — NOW CLOSED (0043)
 
-`game::score_game` does **not** score incidental cross-words (correct for the pinwheel
-family, which has none; wrong for real boards like this one). To score real/non-pinwheel
-perfect games it must add perpendicular cross-word scoring. That is the prerequisite for
-ever matching a real viewer's tally and for searching this richer family for true draws.
+This section correctly identified the gap: `game::score_game` did **not** score
+incidental cross-words, nor a deferred opener. Both are now in the engine:
+`Board::cross_word` derives a tile's perpendicular run; `draw::Support::lay_deferred`
+lays an order with a deferred opener and auto-collects cross-words; and the new
+`game::score_game_with_blanks` scores them with explicit (actual) blanks and the ×2
+going-out rack bonus. The YouTube board reproduces **2020/1010-1010** through this path.

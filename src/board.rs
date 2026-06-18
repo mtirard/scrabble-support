@@ -199,6 +199,59 @@ impl Board {
         Ok(Play { dir, row, col, letters: word.to_vec(), reused, tiles })
     }
 
+    /// The perpendicular cross-word a freshly-placed tile at `(r, c)` completes,
+    /// if any (maximal run of length ≥2 across `main_dir`). The new tile is the
+    /// only fresh position; every other cell of the run is `reused`. `main_dir` is
+    /// the direction of the play that placed the tile, so the scan runs across it
+    /// (`'H'` ⇄ `'V'`). Returns the [`Play`] to score, or `None` for a lone tile.
+    pub fn cross_word(&self, r: usize, c: usize, main_dir: char) -> Option<Play> {
+        let cdir = if main_dir == 'H' { 'V' } else { 'H' };
+        let occ = |rr: usize, cc: usize| self.letter_at(rr, cc).is_some();
+        if cdir == 'V' {
+            let (mut s, mut e) = (r, r);
+            while s > 0 && occ(s - 1, c) {
+                s -= 1;
+            }
+            while e + 1 < self.n && occ(e + 1, c) {
+                e += 1;
+            }
+            if e == s {
+                return None;
+            }
+            let new_pos = r - s;
+            let reused = (0..=e - s).filter(|&i| i != new_pos).collect();
+            Some(self.read_play('V', s, c, e - s + 1, reused))
+        } else {
+            let (mut s, mut e) = (c, c);
+            while s > 0 && occ(r, s - 1) {
+                s -= 1;
+            }
+            while e + 1 < self.n && occ(r, e + 1) {
+                e += 1;
+            }
+            if e == s {
+                return None;
+            }
+            let new_pos = c - s;
+            let reused = (0..=e - s).filter(|&i| i != new_pos).collect();
+            Some(self.read_play('H', r, s, e - s + 1, reused))
+        }
+    }
+
+    /// Read a [`Play`] straight off the board: letters + tile ids along a line of
+    /// `len` cells from `(row, col)`, with `reused` (the positions already occupied
+    /// before the lay that this Play describes) supplied by the caller.
+    pub fn read_play(&self, dir: char, row: usize, col: usize, len: usize, reused: Vec<usize>) -> Play {
+        let mut letters = Vec::with_capacity(len);
+        let mut tiles = Vec::with_capacity(len);
+        for i in 0..len {
+            let (r, c) = if dir == 'H' { (row, col + i) } else { (row + i, col) };
+            letters.push(self.letter_at(r, c).expect("cross-word cell is occupied"));
+            tiles.push(self.id_at(r, c).expect("cross-word cell is occupied"));
+        }
+        Play { dir, row, col, letters, reused, tiles }
+    }
+
     /// The tile id at `(row, col)`, or `None` if the cell is empty.
     pub fn id_at(&self, row: usize, col: usize) -> Option<TileId> {
         match self.ids[row][col] {
@@ -279,9 +332,10 @@ impl Board {
         plays.iter().map(|p| p.play_score(&self.prem, blanked)).sum()
     }
 
-    /// End-of-game rack bonus: the face value of the bag tiles *not* placed on
-    /// this board, which the out-player adds to their score (vanilla rules; see
-    /// [`crate::words::rack_bonus_from_placed`]). Blank tiles (ids in `blanked`)
+    /// End-of-game leftover rack value: the **raw** face value (×1) of the bag tiles
+    /// *not* placed on this board (see [`crate::words::rack_bonus_from_placed`]). The
+    /// out-player banks **twice** this; the ×2 is applied at the game-score boundary
+    /// ([`crate::game::score_game_with_blanks`]), not here. Blank tiles (ids in `blanked`)
     /// are excluded from the placed count — a placed blank consumed no bag letter,
     /// and an unplaced blank scores 0.
     pub fn rack_bonus(&self, blanked: &HashSet<TileId>) -> u32 {
@@ -316,6 +370,31 @@ mod tests {
         let none = HashSet::new();
         let blanked: HashSet<TileId> = [q_id].into_iter().collect();
         assert_eq!(b.rack_bonus(&blanked) - b.rack_bonus(&none), crate::words::VALUES[li(b'Q')]);
+    }
+
+    // ---- perpendicular cross-words ----
+
+    #[test]
+    fn cross_word_reads_the_perpendicular_run_a_new_tile_completes() {
+        // Lay "DO" horizontally at (7,7)-(7,8), then a vertical word whose top tile
+        // G lands at (7,9), completing the horizontal run "DOG". Scanning that G
+        // perpendicular to its own ('V') lay returns the 'H' word DOG, with the two
+        // pre-existing tiles reused and only G new.
+        let mut b = Board::standard();
+        b.lay('H', 7, 7, &w("DO")).unwrap();
+        b.lay('V', 7, 9, &w("GO")).unwrap(); // (7,9)=G new, (8,9)=O new
+        let x = b.cross_word(7, 9, 'V').unwrap();
+        assert_eq!((x.dir, x.row, x.col), ('H', 7, 7));
+        assert_eq!(x.letters, w("DOG"));
+        assert_eq!(x.reused, vec![0, 1], "D,O reused; the new G is the only fresh cell");
+    }
+
+    #[test]
+    fn cross_word_is_none_for_a_lone_tile() {
+        // A new tile with no perpendicular neighbour completes no cross-word.
+        let mut b = Board::standard();
+        b.lay('V', 7, 9, &w("GO")).unwrap();
+        assert!(b.cross_word(7, 9, 'V').is_none());
     }
 
     // ---- tile identity / blanks ----

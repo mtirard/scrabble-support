@@ -107,6 +107,47 @@ impl Support {
         (b, turns)
     }
 
+    /// Lay `order` like [`Self::lay_order`], but laying only `lay_len(t)` cells of
+    /// turn `t` (a **deferred opener** lays fewer than its full word; the remainder
+    /// is completed by a later crossing play) and **auto-deriving perpendicular
+    /// cross-words**: every newly-placed tile whose perpendicular maximal run is ≥2
+    /// contributes that run as an extra word of the turn. Returns the completed board
+    /// and per-turn `(label, [main, cross-words…])` for [`crate::game::score_game`]
+    /// / [`crate::game::score_game_with_blanks`].
+    ///
+    /// This is the model [`Self::lay_order`] can't express. The balanced draw family
+    /// has no incidental cross-words and no deferral, so it stays on `lay_order`;
+    /// reconstructed *real* games (e.g. the YouTube 1010-1010 board) need this path.
+    pub fn lay_deferred(
+        &self,
+        order: &[usize],
+        lay_len: &dyn Fn(usize) -> usize,
+    ) -> (Board, Vec<(String, Vec<crate::board::Play>)>) {
+        let mut b = Board::standard();
+        let turns = order
+            .iter()
+            .enumerate()
+            .map(|(k, &t)| {
+                let g = self.geoms[t];
+                let n = lay_len(t);
+                let word = self.word(t);
+                // cells empty BEFORE this lay become this turn's newly-placed tiles
+                let new_cells: Vec<(usize, usize)> = g.cells()[..n]
+                    .iter()
+                    .copied()
+                    .filter(|&(r, c)| b.letter_at(r, c).is_none())
+                    .collect();
+                let main = b
+                    .lay(g.dir, g.row, g.col, &word[..n])
+                    .expect("a legal deferred order never conflicts on a reused cell");
+                let mut words = vec![main];
+                words.extend(new_cells.iter().filter_map(|&(r, c)| b.cross_word(r, c, g.dir)));
+                (format!("p{:<2} {}", k + 1, String::from_utf8_lossy(&word)), words)
+            })
+            .collect();
+        (b, turns)
+    }
+
     /// Lay the 14 words in `order` and score the completed game.
     pub fn score_order(&self, order: &[usize]) -> GameScore {
         let (b, turns) = self.lay_order(order);
@@ -345,8 +386,65 @@ mod tests {
         assert_eq!(scores, vec![100, 64, 64, 82, 76, 203, 203, 239, 80, 72, 71, 248, 82, 71]);
         assert_eq!(&scores[3..], &[82, 76, 203, 203, 239, 80, 72, 71, 248, 82, 71], "11 blank-free plays match the report exactly");
         assert_eq!(scores.iter().sum::<u32>(), 1655, "score-aware-optimal play-sum (legacy report's 1658 is +3 stale)");
-        assert_eq!(g.rack_bonus, 3, "two leftover tiles, face value 3");
-        assert_eq!(g.total, 1658, "1655 play-sum + 3 rack bonus");
+        // Two leftover tiles, raw face value 3; the out-player banks it DOUBLED = 6.
+        assert_eq!(g.rack_bonus, 6, "2× the two leftover tiles' face value (3)");
+        assert_eq!(g.total, 1661, "1655 play-sum + 6 doubled rack bonus");
+    }
+
+    /// THE EXTERNAL GROUND-TRUTH ANCHOR. The YouTube/Woogles *Classic·NWL20* perfect
+    /// drawn game (reports/youtube_1010.json + reports/youtube_play_order.md) scores
+    /// **2020, split 1010/1010** through the real engine — the two things `lay_order`
+    /// can't express, now in the engine: a **deferred opener** (YOHIMBES opens as its
+    /// 7-cell YOHIMBE; its trailing S is laid later by CALOTTES, which then scores the
+    /// completed YOHIMBES as a perpendicular cross-word) and **auto cross-word
+    /// scoring**. Blanks are the ACTUAL ones (both in CALOTTES: A@(1,10), shared
+    /// S@(7,10)) — not the score-maximising placement — scored via
+    /// `score_game_with_blanks`, with the ×2 going-out rack bonus. Fail loudly if our
+    /// scoring ever disagrees with the external 2020/1010-1010 truth.
+    #[test]
+    fn youtube_board_scores_2020_split_1010_1010() {
+        let s = Support::from_witness_json(
+            &std::fs::read_to_string("reports/youtube_1010.json").expect("witness json"),
+        );
+        let name = |t: usize| String::from_utf8(s.word(t)).unwrap();
+        let idx = |w: &str| (0..s.geoms.len()).find(|&t| name(t) == w).unwrap_or_else(|| panic!("no {w}"));
+        let order: Vec<usize> = std::fs::read_to_string("reports/youtube_play_order.md")
+            .expect("play order")
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(idx)
+            .collect();
+        assert_eq!(order.len(), s.geoms.len(), "order lists every word once");
+
+        // The opener YOHIMBES lays only its first 7 cells (YOHIMBE); its S is deferred.
+        let yoh = idx("YOHIMBES");
+        let (board, turns) = s.lay_deferred(&order, &|t| if t == yoh { 7 } else { s.geoms[t].len });
+
+        // The ACTUAL blanks: both in CALOTTES — A@(1,10), shared YOHIMBES/CALOTTES
+        // S@(7,10) (0-indexed). NOT the score-maximising placement.
+        let blanked: std::collections::HashSet<crate::board::TileId> =
+            [board.id_at(1, 10).unwrap(), board.id_at(7, 10).unwrap()].into_iter().collect();
+
+        let g = crate::game::score_game_with_blanks(&board, &turns, &blanked);
+
+        // Per-play golds (the video panel): label -> score.
+        let by_word = |w: &str| g.lines.iter().find(|(l, _)| l.contains(w)).map(|(_, v)| *v);
+        assert_eq!(by_word("YOHIMBES"), Some(92));
+        assert_eq!(by_word("OXAZEPAM"), Some(392));
+        assert_eq!(by_word("OLDSQUAW"), Some(329));
+        assert_eq!(by_word("HALFBEAK"), Some(266));
+        assert_eq!(by_word("CALOTTES"), Some(83));
+        assert_eq!(by_word("TROUVEUR"), Some(65));
+        assert_eq!(by_word("LIFTGATES"), Some(78));
+
+        assert_eq!(g.rack_bonus, 12, "2× leftover D+W (=6) banked by the out-player");
+        assert_eq!(g.total, 2020, "external ground truth");
+
+        let d = crate::game::analyse_draw(&g);
+        assert_eq!(d.p1_sum, 1010);
+        assert_eq!(d.p2_sum, 998, "P2's play-sum before banking the doubled rack");
+        assert!(d.is_draw, "1010 == 998 + 12");
     }
 
     #[test]
@@ -382,19 +480,40 @@ mod probe {
     }
 
     #[test]
-    fn pinwheel5_draws_at_829_the_total_half() {
-        // The headline: a perfect drawn game exists on this balanced geometry, and
-        // its common score equals total/2 = 829 (the draw "costs nothing" — the
-        // board's full 1658 total splits evenly). `stop_at` proves the optimum the
-        // instant the ceiling is hit, so this runs fast instead of exhausting all
-        // 5.09M schedules.
+    fn pinwheel5_no_longer_draws_under_doubled_rack() {
+        // CORRECTED HEADLINE. The old "draws at 829" result was an artifact of the
+        // ×1 rack bug. Under the correct ×2 going-out rack the doubled bonus folds
+        // into P2's final, so final(P1)+final(P2) = the board total and a draw's
+        // common is *exactly* total/2 — drawability becomes a parity question.
+        // pinwheel_5's total is now 1655 play-sum + 6 doubled rack = 1661 (ODD), so
+        // no even split — hence no draw — can exist. The recorded order confirms the
+        // non-draw cheaply here; the exhaustive ×2 search (bin/draw_sweep) returns
+        // NONE across all 5,091,840 schedules.
         let s = super::tests::support1658();
-        let mut counts = (0u64, 0u64);
-        let best = s.best_draw(u64::MAX, Some(829), Some(&mut counts)).expect("a drawing schedule");
-        assert_eq!(best.common, 829);
-        assert_eq!(best.status.p1_sum, 829);
-        assert_eq!(best.status.p2_sum, 826);
-        assert_eq!(best.score.rack_bonus, 3);
-        assert_eq!(best.score.total, 1658, "the draw is at the board's full total — no balance tax");
+        let g = s.score_order(&(0..14).collect::<Vec<_>>());
+        assert_eq!(g.rack_bonus, 6, "2× the raw leftover rack (3)");
+        assert_eq!(g.total, 1661, "1655 play-sum + 6 doubled rack — odd");
+        assert!(!g.total.is_multiple_of(2), "odd total ⇒ no even split ⇒ no draw");
+        assert!(!super::game::analyse_draw(&g).is_draw);
+    }
+
+    #[test]
+    fn pinwheel1_is_the_new_balanced_family_headline_draw_at_837() {
+        // Under the ×2 rack the best surviving drawn game on the balanced family is
+        // pinwheel_1: total 1674 (even) ⇒ a perfect draw at common = total/2 = 837,
+        // P2 banking the doubled rack so final(P1) == final(P2). `stop_at` short-
+        // circuits at the ceiling instead of exhausting all 780,780 schedules.
+        let s = super::Support::from_witness_json(
+            &std::fs::read_to_string("reports/pinwheel_1.json").expect("pinwheel_1 witness"),
+        );
+        let best = s.best_draw(u64::MAX, Some(837), None).expect("a drawing schedule");
+        assert_eq!(best.common, 837);
+        assert_eq!(best.score.total, 1674, "draw is at the full board total — common = total/2");
+        assert_eq!(best.status.p1_sum, 837);
+        assert_eq!(
+            best.status.p1_sum,
+            best.status.p2_sum + best.score.rack_bonus,
+            "P2 goes out and banks the doubled rack",
+        );
     }
 }

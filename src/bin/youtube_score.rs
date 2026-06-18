@@ -10,6 +10,7 @@
 
 use scrabble_support::board::{place_blanks, Board, Play, TileId};
 use scrabble_support::draw::Support;
+use scrabble_support::game::{analyse_draw, score_game_with_blanks};
 use scrabble_support::words::BLANKS;
 use std::collections::HashSet;
 
@@ -195,8 +196,7 @@ fn brute_rack(s: &Support) {
     use scrabble_support::words::{BAG, VALUES};
     let yoh = (0..s.geoms.len()).find(|&t| s.word(t) == b"YOHIMBES").unwrap();
     let defer = |t: usize| if t == yoh { 7 } else { s.geoms[t].len };
-    let (b, plays) = lay_real(s, &(0..s.geoms.len()).collect::<Vec<_>>(), &defer); // any order to read glyphs
-    // re-lay in REAL order for scoring
+    // lay in REAL order for scoring
     let order: Vec<usize> = std::fs::read_to_string("reports/youtube_play_order.md")
         .expect("order").lines().map(str::trim).filter(|l| !l.is_empty())
         .map(|w| (0..s.geoms.len()).find(|&t| String::from_utf8(s.word(t)).unwrap() == w).unwrap())
@@ -345,36 +345,33 @@ fn main() {
     assert_eq!(order.len(), s.geoms.len(), "order lists every word once");
 
     // The opener YOHIMBES lays only its first 7 cells (YOHIMBE); its S is deferred.
+    // This whole path now runs through the real ENGINE: `Support::lay_deferred`
+    // (deferred opener + auto cross-words) + `score_game_with_blanks` (explicit
+    // actual blanks + ×2 going-out rack). The golden test
+    // `draw::tests::youtube_board_scores_2020_split_1010_1010` pins the same result.
     let yoh = idx("YOHIMBES");
-    let defer = |t: usize| if t == yoh { 7 } else { s.geoms[t].len };
-
-    let (b, plays) = lay_real(&s, &order, &defer);
+    let (board, turns) = s.lay_deferred(&order, &|t| if t == yoh { 7 } else { s.geoms[t].len });
 
     // The ACTUAL blanks (off the screenshot): both in CALOTTES — the `a` at (2,11)
     // and the shared YOHIMBES/CALOTTES `s` at (8,11), 1-indexed = (1,10) and (7,10).
     // This is NOT the score-maximizing placement; it is what the game played, and it
     // is what splits the board so the doubled rack bonus ties it.
-    let mut blanked = HashSet::new();
-    blanked.insert(b.id_at(1, 10).unwrap()); // CALOTTES a
-    blanked.insert(b.id_at(7, 10).unwrap()); // shared YOHIMBES/CALOTTES s
-    let (board_total, lines) = score(&b, &plays, &blanked);
+    let blanked: HashSet<TileId> =
+        [board.id_at(1, 10).unwrap(), board.id_at(7, 10).unwrap()].into_iter().collect();
 
-    // Vanilla end-game: the out-player (P2, who goes out on the last play) adds TWICE
-    // the value of the opponent's unplayed rack — the standard 2x going-out bonus.
-    let rack = 2 * b.rack_bonus(&blanked);
+    let g = score_game_with_blanks(&board, &turns, &blanked);
+    let d = analyse_draw(&g);
 
-    let mut p1 = 0u32;
-    let mut p2 = 0u32;
-    println!("real video order — deferred-opener + cross-words + ACTUAL blanks:\n");
-    for (k, (&t, &v)) in order.iter().zip(lines.iter()).enumerate() {
+    println!("real video order — deferred-opener + cross-words + ACTUAL blanks (engine):\n");
+    for (k, ((_, v), &t)) in g.lines.iter().zip(order.iter()).enumerate() {
         let who = if k % 2 == 0 { "P1" } else { "P2" };
-        if k % 2 == 0 { p1 += v } else { p2 += v }
         println!("  {:>2} {} {:<10} -> {:>3}", k + 1, who, name(t), v);
     }
-    println!("\nboard total = {board_total}  (P1={p1}  P2={p2})");
-    println!("rack bonus  = {rack}  (= 2 x leftover D+W; banked by P2, the out-player)");
-    println!("FINAL: P1 = {p1}   P2 = {}   total = {}", p2 + rack, p1 + p2 + rack);
-    println!("draw = {}", p1 == p2 + rack);
+    let board_total = g.total - g.rack_bonus;
+    println!("\nboard total = {board_total}  (P1={}  P2={})", d.p1_sum, d.p2_sum);
+    println!("rack bonus  = {}  (= 2 x leftover D+W; banked by P2, the out-player)", g.rack_bonus);
+    println!("FINAL: P1 = {}   P2 = {}   total = {}", d.p1_sum, d.p2_sum + g.rack_bonus, g.total);
+    println!("draw = {}", d.is_draw);
 }
 
 fn cells_of_letter(b: &Board, letter: u8) -> Vec<(usize, usize)> {

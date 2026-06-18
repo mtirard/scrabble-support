@@ -51,10 +51,13 @@ pub fn fits_in_bag(w: &str) -> bool {
 /// rack. So the unplaced multiset is `BAG − placed` per letter, and the bonus is
 /// `Σ unplaced[L] · VALUES[L]`.
 ///
-/// Vanilla (WESPA/CSW, NASPA/TWL) rules: the out-player adds this **once**; there
-/// is no doubling (the "doubled" intuition is the score-*margin* swing, not a
-/// rule). A perfect game lays 98 tiles from a 100-tile bag, so when both blanks
-/// are placed exactly two real letters remain and this is their face-value sum.
+/// This returns the **raw** leftover face value — the unplayed-rack sum, ×1. The
+/// end-game *bonus* the out-player banks is **twice** this (vanilla WESPA/CSW &
+/// NASPA/TWL going-out rule: the player who empties their rack adds double the
+/// opponents' remaining tiles). The ×2 is applied once, at the game-score boundary
+/// ([`crate::game::score_game_with_blanks`]), so this primitive stays a plain
+/// face-value sum. A perfect game lays 98 tiles from a 100-tile bag, so when both
+/// blanks are placed exactly two real letters remain and this is their face-value sum.
 pub fn rack_bonus_from_placed(placed: &[u8; 26]) -> u32 {
     (0..26)
         .map(|i| u32::from(BAG[i].saturating_sub(placed[i])) * VALUES[i])
