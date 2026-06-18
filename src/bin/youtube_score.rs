@@ -350,39 +350,29 @@ fn main() {
 
     let (b, plays) = lay_real(&s, &order, &defer);
 
-    // Blanks are forced: the board has one surplus A and one surplus S. Brute-force
-    // all (A-cell, S-cell) blank choices and keep the MAX-scoring (provably optimal).
-    let a_cells: Vec<(usize, usize)> = cells_of_letter(&b, b'A');
-    let s_cells: Vec<(usize, usize)> = cells_of_letter(&b, b'S');
-    let mut best: Option<(u32, HashSet<TileId>, Vec<u32>)> = None;
-    for &(ar, ac) in &a_cells {
-        for &(sr, sc) in &s_cells {
-            let mut bl = HashSet::new();
-            bl.insert(b.id_at(ar, ac).unwrap());
-            bl.insert(b.id_at(sr, sc).unwrap());
-            // a valid single-set placement still must clear the bag deficit
-            if place_blanks(&b.tiles(), BLANKS, &|id| if bl.contains(&id) { 0 } else { 1 }).is_none() {
-                continue;
-            }
-            let (tot, lines) = score(&b, &plays, &bl);
-            if best.as_ref().map_or(true, |(t, _, _)| tot > *t) {
-                best = Some((tot, bl, lines));
-            }
-        }
-    }
-    let (board_total, blanked, lines) = best.expect("a blank placement");
-    let rack = b.rack_bonus(&blanked);
+    // The ACTUAL blanks (off the screenshot): both in CALOTTES — the `a` at (2,11)
+    // and the shared YOHIMBES/CALOTTES `s` at (8,11), 1-indexed = (1,10) and (7,10).
+    // This is NOT the score-maximizing placement; it is what the game played, and it
+    // is what splits the board so the doubled rack bonus ties it.
+    let mut blanked = HashSet::new();
+    blanked.insert(b.id_at(1, 10).unwrap()); // CALOTTES a
+    blanked.insert(b.id_at(7, 10).unwrap()); // shared YOHIMBES/CALOTTES s
+    let (board_total, lines) = score(&b, &plays, &blanked);
+
+    // Vanilla end-game: the out-player (P2, who goes out on the last play) adds TWICE
+    // the value of the opponent's unplayed rack — the standard 2x going-out bonus.
+    let rack = 2 * b.rack_bonus(&blanked);
 
     let mut p1 = 0u32;
     let mut p2 = 0u32;
-    println!("real video order — deferred-opener + cross-word scoring:\n");
+    println!("real video order — deferred-opener + cross-words + ACTUAL blanks:\n");
     for (k, (&t, &v)) in order.iter().zip(lines.iter()).enumerate() {
         let who = if k % 2 == 0 { "P1" } else { "P2" };
         if k % 2 == 0 { p1 += v } else { p2 += v }
-        println!("  {:>2} {} {:<10} -> {}", k + 1, who, name(t), v);
+        println!("  {:>2} {} {:<10} -> {:>3}", k + 1, who, name(t), v);
     }
     println!("\nboard total = {board_total}  (P1={p1}  P2={p2})");
-    println!("rack bonus  = {rack}  (banked by P2, the out-player)");
+    println!("rack bonus  = {rack}  (= 2 x leftover D+W; banked by P2, the out-player)");
     println!("FINAL: P1 = {p1}   P2 = {}   total = {}", p2 + rack, p1 + p2 + rack);
     println!("draw = {}", p1 == p2 + rack);
 }
