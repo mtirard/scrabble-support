@@ -82,9 +82,12 @@ fn main() {
         let recorded: Vec<usize> = (0..14).collect();
         let total = s.score_order(&recorded).total;
         let even = total.is_multiple_of(2);
-        let ceiling = total / 2;
+        // EXHAUSTIVE=1 disables the recorded-total/2 early-stop, so a reordering
+        // that exceeds the recorded total (premium reattribution is order-dependent)
+        // is not missed — turning a lower bound into the exact per-board maximum.
+        let stop_at = if std::env::var("EXHAUSTIVE").is_ok() { None } else { Some(total / 2) };
         let mut counts = (0u64, 0u64);
-        let best_draw = s.best_draw(u64::MAX, Some(ceiling), Some(&mut counts));
+        let best_draw = s.best_draw(u64::MAX, stop_at, Some(&mut counts));
         match best_draw {
             Some(b) => {
                 let tax = total - 2 * b.common; // points lost to balance vs the full total

@@ -83,11 +83,12 @@ Each is strictly stronger; the seed boards live in the gap between parity and sc
 
 ## Caveats / open
 
-- `best_draw`'s early-stop is set to the **recorded** order's `total/2`. The recorded order is
-  the support optimizer's max-total order; a reordering that *exceeds* it (premium reattribution
-  is order-dependent) and also draws would be missed. Whether any reorder beats the recorded
-  total on pinwheel #5 is an exhaustive `stop_at=None` run away (≈3 min) — not yet done; 829 is
-  thus a firm lower bound, and the record when the ceiling is the true max.
+- `best_draw`'s early-stop is set to the **recorded** order's `total/2`. To rule out a
+  reordering that *exceeds* the recorded total (premium reattribution is order-dependent) and
+  draws higher, the bin's `EXHAUSTIVE=1` mode disables the early-stop. Run on pinwheel #5 it
+  scores **all 5,091,840** schedules and still tops out at **829** — so 829 is the **exact**
+  per-board maximum, not merely a lower bound. (The cheap sweep above used the early-stop; the
+  drawable boards all hit their ceiling, so their figures are exact too.)
 - **To beat 829** we need a higher **even**, **schedulable** balanced board. The on-disk
   witnesses top out at 1663 (odd) / 1658 (drawable). The next lever is *generation*: push the
   pinwheel / support optimizer to higher totals while steering toward even, schedulable
